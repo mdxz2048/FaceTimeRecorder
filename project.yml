@@ -10,7 +10,8 @@ settings:
     MACOSX_DEPLOYMENT_TARGET: "15.0"
     SWIFT_STRICT_CONCURRENCY: minimal
     CODE_SIGN_STYLE: Automatic
-    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_IDENTITY: "Apple Development"
+    DEVELOPMENT_TEAM: J3M89K2N56
     ENABLE_HARDENED_RUNTIME: YES
     ENABLE_APP_SANDBOX: NO
     ENABLE_DEBUG_DYLIB: NO
@@ -19,6 +20,10 @@ settings:
       - "$(SRCROOT)/Sources/CRing"
       - "$(SRCROOT)/Sources/Support"
     OTHER_LDFLAGS: "-framework CoreAudio -framework AudioToolbox -framework AVFoundation -framework ScreenCaptureKit -framework CoreMedia -framework CoreGraphics"
+packages:
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 targets:
   AudioProbe:
     type: tool
@@ -34,6 +39,8 @@ targets:
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Support/BridgingHeader.h
         GENERATE_INFOPLIST_FILE: YES
   FaceTimeRecorder:
+    dependencies:
+      - package: Sparkle
     type: application
     platform: macOS
     sources:
@@ -49,8 +56,8 @@ targets:
         INFOPLIST_FILE: Resources/Info-App.plist
         CODE_SIGN_ENTITLEMENTS: Resources/FaceTimeRecorder.entitlements
         SWIFT_OBJC_BRIDGING_HEADER: Sources/Support/BridgingHeader.h
-        CURRENT_PROJECT_VERSION: 4
-        MARKETING_VERSION: 1.2.0
+        CURRENT_PROJECT_VERSION: 8
+        MARKETING_VERSION: 1.4.0
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
   CoreTests:
     type: bundle.unit-test

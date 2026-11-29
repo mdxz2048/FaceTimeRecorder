@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8" standalone="yes"?><!-- sparkle-sign-warning:
+IMPORTANT: This file was signed by Sparkle. Any modifications to this file requires re-signing this file with generate_appcast or sign_update! The signed signature will be embedded at the end of this file.
+--><rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">
+  <channel>
+    <title>FaceTime Recorder 更新</title>
+    <link>https://facetimerecorder.mddxz.top/</link>
+    <description>已签名的 FaceTime Recorder 正式更新。首个自动更新版本正在准备。</description>
+    <language>zh-CN</language>
+  </channel>
+</rss><!-- sparkle-signatures:
+edSignature: VOo+QEPbrrXO+DKUF9mjnFTPlvBK6pIC5Z+/sGXQE8tHv7I7nsFlcm3vERbDQop1aDxPL0pH/irdfDi/nN4GDQ==
+length: 655
+-->

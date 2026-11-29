@@ -8,3 +8,11 @@ recordings/
 *.mov
 *.caf
 artifacts/
+# Release artifacts and private signing material never belong in source control.
+dist/
+*.key
+*.p12
+*.p8
+*.pem
+
+__pycache__/

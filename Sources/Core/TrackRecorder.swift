@@ -21,6 +21,7 @@ public struct RemoteRecorderStats: Sendable {
 /// stereo, writes the remote track and feeds the monitor ring. No work happens
 /// on the HAL thread beyond the SPSC push in DeviceTapCapture.
 public final class RemoteAudioRecorder: @unchecked Sendable {
+    public var onSamples: (([Float], Double) -> Void)?
     private let log = Logger(subsystem: "com.mdxz.facetime.recorder", category: "remote")
     private let source: BlockAudioSource
     private let queue = DispatchQueue(label: "com.mdxz.facetime.recorder.remote")
@@ -222,6 +223,9 @@ public final class RemoteAudioRecorder: @unchecked Sendable {
                 }
             }
         }
+        // The mutable borrow above must end before reading scratchStereo.
+        // Hand an owned copy to the save queue; it may outlive this block.
+        if let onSamples { onSamples(Array(scratchStereo.prefix(frames * 2)), sampleRate) }
     }
 
     /// FL/FR are taken by label, never by assuming 7.1 ordering. The HomePod

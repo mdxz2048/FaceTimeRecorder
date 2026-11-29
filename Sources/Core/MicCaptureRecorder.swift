@@ -5,6 +5,7 @@ import AVFoundation
 /// monitor output. This avoids AVAudioEngine's voice-processing graph, which
 /// cannot start while FaceTime is using it.
 public final class MicCaptureRecorder: @unchecked Sendable {
+    public var onSamples: (([Float], Double) -> Void)?
     private let input: DirectInputCapture
     private let nativeFormat: AudioStreamBasicDescription
     private let wavURL: URL
@@ -27,15 +28,15 @@ public final class MicCaptureRecorder: @unchecked Sendable {
     public init(input: DirectInputCapture,
                 wavURL: URL,
                 format: AudioStreamBasicDescription,
-                append: Bool = false) throws {
+                append: Bool = false, streaming: Bool = false) throws {
         self.input = input
         self.nativeFormat = format
         self.wavURL = wavURL
         self.outputFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32,
                                           sampleRate: 48_000, channels: 2,
                                           interleaved: true)!
-        self.writer = try WAVWriter(url: wavURL, sampleRate: 48_000, channels: 2,
-                                    appendIfExists: append)
+        if !streaming { self.writer = try WAVWriter(url: wavURL, sampleRate: 48_000, channels: 2,
+                                    appendIfExists: append) }
     }
 
     /// Fills the gap left by a capture restart so the track stays aligned with
@@ -206,6 +207,7 @@ public final class MicCaptureRecorder: @unchecked Sendable {
                 peak = max(peak, abs(value))
             }
         }
+        onSamples?(Array(UnsafeBufferPointer(start: samples, count: frames*2)), 48_000)
         lock.lock()
         stats.frames += UInt64(frames)
         stats.peak = max(stats.peak, peak)

@@ -64,6 +64,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     private(set) public var width: Int = 0
     private(set) public var height: Int = 0
     /// Receives ScreenCaptureKit system-audio sample buffers.
+    public var onVideoSample: ((CMSampleBuffer) -> Void)?
     public var onAudioSample: ((CMSampleBuffer) -> Void)?
 
     public override init() { super.init() }
@@ -236,6 +237,17 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
 
         try? FileManager.default.removeItem(at: outputURL)
+        if onVideoSample != nil {
+            self.stream = stream
+            let ready = DispatchSemaphore(value: 0)
+            stream.startCapture { error in
+                if let error { self.lastError = error.localizedDescription }
+                ready.signal()
+            }
+            guard ready.wait(timeout: .now()+10) == .success, lastError == nil else { throw ScreenRecorderError.streamStart(lastError ?? "启动超时") }
+            running = true
+            return
+        }
         let writer: AVAssetWriter
         do {
             writer = try AVAssetWriter(outputURL: outputURL, fileType: .mov)
@@ -305,6 +317,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             stream.stopCapture { _ in semaphore.signal() }
             _ = semaphore.wait(timeout: .now() + 10)
         }
+        queue.sync {}
         input?.markAsFinished()
         if let writer, writer.status == .writing {
             let semaphore = DispatchSemaphore(value: 0)
@@ -336,6 +349,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
            frameStatus != .complete {
             return
         }
+        if let onVideoSample { onVideoSample(sampleBuffer); frameCount += 1; return }
         lock.lock()
         let input = self.input
         let writer = self.writer

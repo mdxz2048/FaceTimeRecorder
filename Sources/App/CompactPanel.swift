@@ -17,6 +17,8 @@ struct CompactPanelModel: Equatable {
     var phase: Phase = .idle
     var remoteOn: Bool = true
     var micOn: Bool = true
+    var saveFraction: Double = 0
+    var storageWarning = false
     var elapsedText: String = "00:00"
     /// Only used by the preview renderer; nil means "animate normally".
     var blinkOverride: Bool? = nil
@@ -29,11 +31,11 @@ enum CompactPalette {
     static let red = Color(red: 1.0, green: 0.231, blue: 0.188)
     static let amber = Color(red: 1.0, green: 0.584, blue: 0.0)
     static let idleDot = Color(red: 0.62, green: 0.62, blue: 0.65)
-    static let label = Color(red: 0.11, green: 0.11, blue: 0.12)
-    static let secondary = Color(red: 0.42, green: 0.42, blue: 0.45)
+    static let label = Color(nsColor: .labelColor)
+    static let secondary = Color(nsColor: .secondaryLabelColor)
     static let boxBorder = Color(red: 0.36, green: 0.36, blue: 0.39)
     static let background = Color(nsColor: .windowBackgroundColor)
-    static let quietFill = Color(red: 0.90, green: 0.90, blue: 0.92)
+    static let quietFill = Color(nsColor: .controlColor)
     static let stopFill = Color(red: 1.0, green: 0.231, blue: 0.188).opacity(0.12)
 }
 
@@ -135,10 +137,22 @@ struct CompactRecorderPanel: View {
                         .font(.system(size: 11.5))
                         .foregroundStyle(CompactPalette.secondary)
                 }
+                VStack(alignment: .leading, spacing: 3) {
                 Text(model.elapsedText)
                     .font(.system(size: 16, weight: .semibold, design: .monospaced))
                     .monospacedDigit()
                     .foregroundStyle(CompactPalette.label)
+                if model.phase == .recording || model.phase == .paused || model.phase == .saving {
+                    GeometryReader { g in
+                        ZStack(alignment: .leading) {
+                            Capsule().fill(Color.gray.opacity(0.18))
+                            Capsule().fill(model.storageWarning ? CompactPalette.amber : CompactPalette.blue)
+                                .frame(width: g.size.width * min(1, max(0, model.saveFraction)))
+                        }
+                    }.frame(width: 52, height: 3)
+                    .accessibilityLabel("已保存 \(Int(model.saveFraction*100))%")
+                }
+                }
             }
             .fixedSize()
             .contentShape(Rectangle())
@@ -166,7 +180,7 @@ struct CompactRecorderPanel: View {
         case .paused: return "暂停"
         case .saving: return "保存中"
         case .finished: return "已保存"
-        case .failed: return "未保存"
+        case .failed: return "需检查"
         }
     }
 

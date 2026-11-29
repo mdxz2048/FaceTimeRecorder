@@ -17,6 +17,7 @@ public struct LiveSnapshot: Sendable {
     public var monitorUnderruns: UInt64 = 0
     public var remoteCallbacks: UInt64 = 0
     public var warnings: [String] = []
+    public var saveStatus = SaveStatus()
     public var lastError: String?
 }
 
@@ -56,6 +57,7 @@ public final class RecorderEngine: @unchecked Sendable {
     private let lock = NSLock()
     private let router = SystemOutputRouter()
 
+    private var pipeline: DurablePipeline?
     private var configuration: RecorderConfiguration?
     private var files: SessionFiles?
     private var tap: DeviceTapCapture?
@@ -141,6 +143,8 @@ public final class RecorderEngine: @unchecked Sendable {
             addEvent("output file: \(finalVideo.path)")
             progress("session directory created")
 
+            pipeline = try DurablePipeline(root: directory, output: finalVideo, video: configuration.recordVideo, remote: configuration.recordRemote, mic: configuration.recordMicrophone)
+
             // Remote audio always comes from the avconferenced process tap.
             // ScreenCaptureKit system audio deliberately excludes call audio
             // (`excludedCallingClientAudio`), so it can only ever record the
@@ -182,6 +186,7 @@ public final class RecorderEngine: @unchecked Sendable {
             // the tap aggregate is still starting.
             if configuration.recordVideo {
                 let recorder = ScreenRecorder()
+                recorder.onVideoSample = { [weak self] in self?.pipeline?.video($0) }
                 // V1 records FaceTime itself, not the whole desktop. Prefer an
                 // explicit window, then auto-detect the FaceTime window; fall
                 // back to the chosen/main display only if FaceTime is closed.
@@ -207,7 +212,8 @@ public final class RecorderEngine: @unchecked Sendable {
             if configuration.recordMicrophone, let micInput, let micFormatValue {
                 let mic = try MicCaptureRecorder(input: micInput,
                                                  wavURL: sessionFiles.micWAV,
-                                                 format: micFormatValue)
+                                                 format: micFormatValue, streaming: true)
+                mic.onSamples = { [weak self] in self?.pipeline?.audio($0, rate: $1, remote: false) }
                 self.mic = mic
                 mic.start()
             }
@@ -241,9 +247,10 @@ public final class RecorderEngine: @unchecked Sendable {
                                              descriptor: descriptor,
                                              labels: ["FL", "FR"],
                                              mode: .stereoDownmix,
-                                             wavURL: sessionFiles.remoteWAV,
+                                             wavURL: nil,
                                              monitorRing: nil,
                                              append: append)
+        remote.onSamples = { [weak self] in self?.pipeline?.audio($0, rate: $1, remote: true) }
         if padSeconds > 0 { remote.padSilence(seconds: padSeconds) }
         lock.lock()
         let allowed = stateValue == .preparing || stateValue == .recording || stateValue == .paused
@@ -428,7 +435,8 @@ public final class RecorderEngine: @unchecked Sendable {
             let recorder = try MicCaptureRecorder(input: input,
                                                   wavURL: sessionFiles.micWAV,
                                                   format: format,
-                                                  append: true)
+                                                  append: true, streaming: true)
+            recorder.onSamples = { [weak self] in self?.pipeline?.audio($0, rate: $1, remote: false) }
             if pad > 0 { recorder.padSilence(seconds: pad) }
             lock.lock(); micInput = input; mic = recorder; lock.unlock()
             recorder.start()
@@ -442,6 +450,7 @@ public final class RecorderEngine: @unchecked Sendable {
     /// down capture. Monitoring and the process tap keep running so the call
     /// stays audible while paused.
     public func pause() {
+        pipeline?.setPaused(true)
         lock.lock()
         guard stateValue == .recording else { lock.unlock(); return }
         stateValue = .paused
@@ -454,6 +463,7 @@ public final class RecorderEngine: @unchecked Sendable {
     }
 
     public func resume() {
+        pipeline?.setPaused(false)
         lock.lock()
         guard stateValue == .paused else { lock.unlock(); return }
         if let began = pauseBeganAt {
@@ -519,57 +529,14 @@ public final class RecorderEngine: @unchecked Sendable {
         }
 
         let remoteOffset = hostDeltaSeconds(from: videoStartHostTime, to: remoteFirstHostTime)
-        let micOffset = hostDeltaSeconds(from: videoStartHostTime, to: micStartHostTime)
         lock.lock(); stateValue = .muxing; lock.unlock()
         addEvent("封装中（remote offset \(String(format: "%.3f", remoteOffset)) s）")
 
         var mp4Result: MuxResult?
-        let remoteExists = FileManager.default.fileExists(atPath: sessionFiles.remoteWAV.path)
-        let micExists = configuration.recordMicrophone &&
-            FileManager.default.fileExists(atPath: sessionFiles.micWAV.path)
-        if remoteExists || micExists {
-            let videoAttributes = try? FileManager.default.attributesOfItem(
-                atPath: sessionFiles.video.path)
-            let videoBytes = (videoAttributes?[.size] as? NSNumber)?.uint64Value ?? 0
-            let videoURL = configuration.recordVideo && videoBytes > 1_024
-                ? sessionFiles.video : nil
-            let remoteURL = remoteExists ? sessionFiles.remoteWAV : nil
-            let micURL = micExists ? sessionFiles.micWAV : nil
-            do {
-                // One MP4, three audio tracks: mix (default) + Remote + Mic.
-                mp4Result = try MediaMuxer.mux(video: videoURL,
-                                               remoteWAV: remoteURL,
-                                               micWAV: micURL,
-                                               output: sessionFiles.mp4,
-                                               container: .mp4,
-                                               remoteOffset: remoteOffset,
-                                               micOffset: micOffset)
-                if mp4Result?.success == false, videoURL != nil {
-                    // A broken video must not cost the user the audio. Retry
-                    // as an audio-only file and report the degradation.
-                    addEvent("视频轨不可用，改为导出纯音频文件", level: "warning")
-                    mp4Result = try MediaMuxer.mux(video: nil,
-                                                   remoteWAV: remoteURL,
-                                                   micWAV: micURL,
-                                                   output: sessionFiles.mp4,
-                                                   container: .mp4,
-                                                   remoteOffset: remoteOffset,
-                                                   micOffset: micOffset)
-                }
-                if let mp4Result {
-                    addEvent(mp4Result.success ? "视频导出完成（混音 / 对方 / 麦克风）"
-                                               : "视频导出失败：\(mp4Result.stderrTail)",
-                             level: mp4Result.success ? "info" : "error")
-                }
-                if mp4Result?.success != true {
-                    // Never leave a half-written MP4 in the output folder.
-                    try? FileManager.default.removeItem(at: sessionFiles.mp4)
-                }
-            } catch {
-                addEvent("视频导出异常：\(error)", level: "error")
-            }
-        }
-
+        do {
+            guard let pipeline else { throw RecorderEngineError.notRecording }; try pipeline.finish()
+            mp4Result = MuxResult(success: true, outputURL: sessionFiles.mp4, command: [], exitCode: 0, stderrTail: "", durationSeconds: pipeline.snapshot.savedSeconds)
+        } catch { addEvent("保存失败，素材已保留：\(error)", level: "error") }
         lock.lock()
         let pausedTotal = pausedAccumulated
         lock.unlock()
@@ -599,7 +566,7 @@ public final class RecorderEngine: @unchecked Sendable {
         self.configuration = nil
         didTakeOverOutput = false
         lock.lock()
-        stateValue = .finished
+        stateValue = mp4Result?.success == true ? .finished : .failed
         lock.unlock()
         addEvent("录制结束，时长 \(String(format: "%.1f", duration)) s")
 
@@ -617,6 +584,7 @@ public final class RecorderEngine: @unchecked Sendable {
         lock.lock()
         var snapshot = LiveSnapshot()
         snapshot.state = stateValue
+        snapshot.saveStatus = pipeline?.snapshot ?? SaveStatus()
         snapshot.lastError = lastErrorValue
         if let startedAt {
             var elapsed = Date().timeIntervalSince(startedAt) - pausedAccumulated
@@ -796,7 +764,7 @@ public final class RecorderEngine: @unchecked Sendable {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
-        let directory = base.appendingPathComponent(".recording-\(formatter.string(from: Date()))",
+        let directory = base.appendingPathComponent(".recording-\(formatter.string(from: Date()))-\(UUID().uuidString)",
                                                     isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return directory

@@ -203,18 +203,72 @@ public enum MediaMuxer {
                              stderrTail: error.localizedDescription,
                              durationSeconds: nil)
         }
-        process.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         let text = String(data: data, encoding: .utf8) ?? ""
         let tail = String(text.suffix(4_000))
         let success = process.terminationStatus == 0 &&
-                      FileManager.default.fileExists(atPath: output.path)
+                      (args.last == "-" || FileManager.default.fileExists(atPath: output.path))
         return MuxResult(success: success,
                          outputURL: success ? output : nil,
                          command: [ffmpeg] + args,
                          exitCode: process.terminationStatus,
                          stderrTail: tail,
                          durationSeconds: success ? probeDuration(output) : nil)
+    }
+
+    static func execute(_ args: [String]) throws {
+        let result = run(ffmpeg: locateFFmpeg() ?? "", args: args, output: URL(fileURLWithPath: args.last!))
+        guard result.success else { throw FragmentStore.Failure.message(result.stderrTail) }
+    }
+
+    /// Independently encoded AAC begins with a negative-PTS priming packet.
+    /// Discard that packet (not captured PCM), retain the last packet duration,
+    /// and do not shift a segment's timeline. Otherwise every minute overlaps.
+    static func fragmentArguments(video: URL?, remoteWAV: URL?, micWAV: URL?,
+                                  output: URL, duration: Double) -> [String] {
+        var args = arguments(video: video, remoteWAV: remoteWAV, micWAV: micWAV,
+                             output: output, remoteOffset: 0, micOffset: 0, container: .mp4)
+        if let i = args.firstIndex(of: "+faststart") {
+            args[i] = "+empty_moov+default_base_moof+negative_cts_offsets"
+        }
+        args.insert(contentsOf: ["-t", String(duration), "-avoid_negative_ts", "disabled",
+                                 "-bsf:a", "noise=amount=0:drop=lt(pts\\,0)"], at: args.count - 1)
+        return args
+    }
+
+    struct TimelineProbe: Decodable {
+        struct Stream: Decodable {
+            let codec_type: String
+            let duration: String?
+            let start_time: String?
+            var end: Double? {
+                guard let duration, let seconds = Double(duration), seconds.isFinite else { return nil }
+                let start = Double(start_time ?? "0") ?? 0
+                return start.isFinite ? start + seconds : nil
+            }
+        }
+        struct Format: Decodable { let duration: String? }
+        let streams: [Stream]
+        let format: Format
+    }
+
+    /// Read the actual fragment timestamp ranges. AVFoundation's asset.duration
+    /// can accumulate AAC padding across fragments instead of their tfdt timeline.
+    static func probeTimeline(_ url: URL) throws -> TimelineProbe {
+        guard let ffmpeg = locateFFmpeg() else { throw MediaMuxerError.ffmpegNotFound }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().appendingPathComponent("ffprobe")
+        process.arguments = ["-v", "error", "-show_entries",
+                             "format=duration:stream=codec_type,duration,start_time", "-of", "json", url.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { throw FragmentStore.Failure.message("无法读取成片分片时间轴；文件已保留") }
+        return try JSONDecoder().decode(TimelineProbe.self, from: data)
     }
 
     public static func probeDuration(_ url: URL) -> Double? {
@@ -229,8 +283,8 @@ public enum MediaMuxer {
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
         guard (try? process.run()) != nil else { return nil }
-        process.waitUntilExit()
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
         return Double(String(data: data, encoding: .utf8)?
             .trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
     }

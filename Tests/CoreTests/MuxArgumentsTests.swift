@@ -36,7 +36,7 @@ final class MuxArgumentsTests: XCTestCase {
         XCTAssertNotNil(index(of: ["-map", "0:v:0"], in: args))
         XCTAssertNotNil(index(of: ["-map", "[mix]"], in: args))
         XCTAssertNotNil(index(of: ["-map", "1:a:0"], in: args))
-        XCTAssertNotNil(index(of: ["-map", "2:a:0"], in: args))
+        XCTAssertNotNil(index(of: ["-map", "[micout]"], in: args))
         XCTAssertNotNil(index(of: ["-c:v", "copy"], in: args))
         XCTAssertNotNil(index(of: ["-c:a", "aac", "-b:a", "256k", "-ar", "48000", "-ac", "2"],
                              in: args))
@@ -48,13 +48,14 @@ final class MuxArgumentsTests: XCTestCase {
         XCTAssertEqual(args.last, output.path)
 
         let filter = args[index(of: ["-filter_complex"], in: args)! + 1]
-        XCTAssertEqual(filter,
-                       "[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=1.0[rmt];"
-                       + "[2:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=1.0[mic];"
-                       + "[rmt][mic]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.95[mix]")
+        XCTAssertTrue(filter.contains("highpass=f=80"))
+        XCTAssertTrue(filter.contains("volume=20dB"))
+        XCTAssertTrue(filter.contains("acompressor="))
+        XCTAssertTrue(filter.contains("amix=inputs=2:duration=longest"))
+
     }
 
-    func testMp4WithAllThreeInputsExportsSingleMixTrack() {
+    func testMp4PreservesMixAndBothIndependentTracks() {
         let mp4 = URL(fileURLWithPath: "/tmp/qa/FaceTime.mp4")
         let args = MediaMuxer.arguments(video: video,
                                         remoteWAV: remote,
@@ -64,15 +65,15 @@ final class MuxArgumentsTests: XCTestCase {
                                         micOffset: 0,
                                         container: .mp4)
 
-        XCTAssertEqual(count(of: "-map", in: args), 2)
+        XCTAssertEqual(count(of: "-map", in: args), 4)
         XCTAssertNotNil(index(of: ["-map", "0:v:0"], in: args))
         XCTAssertNotNil(index(of: ["-map", "[mix]"], in: args))
-        XCTAssertNil(index(of: ["-map", "1:a:0"], in: args))
-        XCTAssertNil(index(of: ["-map", "2:a:0"], in: args))
+        XCTAssertNotNil(index(of: ["-map", "1:a:0"], in: args))
+        XCTAssertNotNil(index(of: ["-map", "[micout]"], in: args))
         XCTAssertNotNil(index(of: ["-metadata:s:a:0", "title=Mix (Remote + Mic)"], in: args))
-        XCTAssertNil(index(of: ["-metadata:s:a:1", "title=Remote"], in: args))
-        XCTAssertNil(index(of: ["-metadata:s:a:2", "title=Microphone"], in: args))
-        XCTAssertNil(index(of: ["-metadata:s:v:0", "title=Screen"], in: args))
+        XCTAssertNotNil(index(of: ["-metadata:s:a:1", "title=Remote"], in: args))
+        XCTAssertNotNil(index(of: ["-metadata:s:a:2", "title=Microphone"], in: args))
+        XCTAssertNotNil(index(of: ["-metadata:s:v:0", "title=Screen"], in: args))
         XCTAssertNotNil(index(of: ["-movflags", "+faststart"], in: args))
         XCTAssertEqual(args.last, mp4.path)
     }
@@ -91,7 +92,7 @@ final class MuxArgumentsTests: XCTestCase {
         XCTAssertNotNil(index(of: ["-i", mic.path], in: args))
         XCTAssertNotNil(index(of: ["-map", "[mix]"], in: args))
         XCTAssertNotNil(index(of: ["-map", "0:a:0"], in: args))
-        XCTAssertNotNil(index(of: ["-map", "1:a:0"], in: args))
+        XCTAssertNotNil(index(of: ["-map", "[micout]"], in: args))
         XCTAssertNil(index(of: ["-c:v", "copy"], in: args))
         XCTAssertNotNil(index(of: ["-metadata:s:a:1", "title=Remote"], in: args))
         XCTAssertNotNil(index(of: ["-metadata:s:a:2", "title=Microphone"], in: args))
@@ -152,14 +153,14 @@ final class MuxArgumentsTests: XCTestCase {
         XCTAssertEqual(count(of: "-map", in: args), 3)
         XCTAssertNotNil(index(of: ["-map", "[mix]"], in: args))
         XCTAssertNotNil(index(of: ["-map", "0:v:0"], in: args))
-        XCTAssertNotNil(index(of: ["-map", "1:a:0"], in: args))
+        XCTAssertNotNil(index(of: ["-map", "[micout]"], in: args))
         XCTAssertNil(index(of: ["-metadata:s:a:1", "title=Remote"], in: args))
         XCTAssertNotNil(index(of: ["-metadata:s:a:1", "title=Microphone"], in: args))
 
         let filter = args[index(of: ["-filter_complex"], in: args)! + 1]
-        XCTAssertEqual(filter,
-                       "[1:a]aformat=sample_fmts=fltp:sample_rates=48000:channel_layouts=stereo,volume=1.0[mic];"
-                       + "[mic]anull[mix]")
+        XCTAssertTrue(filter.contains("highpass=f=80"))
+        XCTAssertTrue(filter.contains("acompressor="))
+        XCTAssertTrue(filter.contains("[micmix]anull[mix]"))
     }
 
     func testOffsetsArePlacedImmediatelyBeforeTheirInput() throws {
@@ -189,7 +190,7 @@ final class MuxArgumentsTests: XCTestCase {
                                         container: .mkv)
         let mix = try XCTUnwrap(index(of: ["-map", "[mix]"], in: args))
         let remoteMap = try XCTUnwrap(index(of: ["-map", "0:a:0"], in: args))
-        let micMap = try XCTUnwrap(index(of: ["-map", "1:a:0"], in: args))
+        let micMap = try XCTUnwrap(index(of: ["-map", "[micout]"], in: args))
         XCTAssertLessThan(mix, remoteMap)
         XCTAssertLessThan(remoteMap, micMap)
     }

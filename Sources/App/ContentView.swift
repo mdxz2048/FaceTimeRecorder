@@ -24,6 +24,9 @@ struct ContentView: View {
             viewModel.refreshPermissions()
             viewModel.refreshRouting()
         }
+        .alert("存储提醒", isPresented: Binding(get: { viewModel.storageAlert != nil }, set: { if !$0 { viewModel.storageAlert = nil } })) {
+            Button("好", role: .cancel) { viewModel.storageAlert = nil }
+        } message: { Text(viewModel.storageAlert ?? "") }
         .alert("无法开始录制", isPresented: startBlockBinding) {
             Button("打开系统设置") {
                 viewModel.openSettingsForStartBlock()
@@ -50,6 +53,8 @@ struct ContentView: View {
             phase: phase,
             remoteOn: viewModel.remoteAudioEnabled,
             micOn: viewModel.settings.recordMicrophone,
+            saveFraction: viewModel.saveFraction,
+            storageWarning: viewModel.snapshot.saveStatus.warning != nil || viewModel.snapshot.saveStatus.stopReason != nil,
             elapsedText: viewModel.compactElapsedText
         )
     }

@@ -6,6 +6,7 @@ import SwiftUI
 struct FaceTimeRecorderApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var viewModel = RecorderViewModel()
+    @StateObject private var updater = AppUpdater()
 
     var body: some Scene {
         Window("FaceTime 录音", id: "main") {
@@ -14,6 +15,7 @@ struct FaceTimeRecorderApp: App {
                        height: CompactRecorderPanel.height)
                 .onAppear {
                     appDelegate.viewModel = viewModel
+                    updater.start(viewModel: viewModel)
                 }
                 .task { viewModel.runAutotestIfRequested() }
         }
@@ -25,6 +27,10 @@ struct FaceTimeRecorderApp: App {
                 Button("关于 FaceTime Recorder \(AppVersion.display)") {
                     NSApp.orderFrontStandardAboutPanel(nil)
                 }
+            }
+            CommandGroup(after: .appInfo) {
+                Button("检查更新…") { updater.checkForUpdates() }
+                    .disabled(!updater.canCheckForUpdates || viewModel.uiState.isBusy)
             }
             RecorderCommands(viewModel: viewModel)
         }

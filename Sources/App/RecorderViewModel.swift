@@ -537,6 +537,7 @@ final class RecorderViewModel: ObservableObject {
         }
     }
     @Published var lastFailure: AppFailure?
+    @Published var storageAlert: String?
     @Published var startBlockAlert: String?
 
     @Published private(set) var allDevices: [AudioDeviceInfo] = []
@@ -981,6 +982,11 @@ final class RecorderViewModel: ObservableObject {
         uiState == .preparing || uiState == .stopping || uiState == .muxing
     }
 
+    var saveFraction: Double {
+        if uiState == .finished { return 1 }
+        return min(1, max(0, snapshot.saveStatus.savedSeconds / max(snapshot.elapsed, 0.001)))
+    }
+
     var compactStatusText: String {
         switch uiState {
         case .idle: return "空闲"
@@ -1149,6 +1155,7 @@ final class RecorderViewModel: ObservableObject {
         lastSelfTest = nil
         uiState = .preparing
         isPreparing = true
+        storageAlert = nil
         frozenElapsed = nil
         remoteSilentSince = nil
         didLogRemoteSilence = false
@@ -1317,8 +1324,8 @@ final class RecorderViewModel: ObservableObject {
             uiState = .failed
             let failure = ErrorMapper.genericFailure(
                 code: "mux_failed",
-                title: "没有生成可播放主文件",
-                detail: "视频文件没有生成。WAV/MOV 素材已保留在会话目录中；请查看诊断文件并重试封装。",
+                title: "保存结果需要检查",
+                detail: "最终校验未通过。已写入的 MP4 和未提交的分段素材均已保留；请查看诊断文件确认保存结果。",
                 sessionDirectory: result.sessionDirectory)
             lastFailure = failure
             persistFailureLog(failure)
@@ -1401,6 +1408,14 @@ final class RecorderViewModel: ObservableObject {
     private func tick() {
         let newSnapshot = engine.snapshot()
         snapshot = newSnapshot
+        if let reason = newSnapshot.saveStatus.stopReason, !isStopping,
+           uiState == .recording || uiState == .paused {
+            storageAlert = reason
+            stopRecording()
+        } else if let warning = newSnapshot.saveStatus.warning, !loggedWarnings.contains(warning) {
+            loggedWarnings.insert(warning)
+            storageAlert = warning + "，空间继续下降时将自动停止并保存。"
+        }
 
         if newSnapshot.state != lastLoggedState {
             lastLoggedState = newSnapshot.state
