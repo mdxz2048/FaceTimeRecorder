@@ -29,7 +29,7 @@
 - 每段解码、轨道和时间轴检查通过后，同步成片和检查点，再删除对应原始片段。
 - 剩余空间不足 2 GB 提醒，不足 512 MB 停止采集；保留 64 MB 实际收尾空间。
 - 修复对方音频回调中的 Swift 独占访问崩溃。
-- 使用固定 Apple Development 签名，避免更新后原有权限无法匹配。
+- 本地测试使用 Apple Development；网上分发必须使用 Developer ID Application 签名并通过 Apple 公证。
 - 去除分段 AAC 编码的负时间戳预留帧，关闭视频帧重排序，避免分钟边界的音轨重叠。
 - 首帧延迟和窗口静止时延续最近画面，保证视频覆盖音轨首尾。
 - 使用分片实际时间轴校验总时长，避免长录制停止后误报；真正失败时保留素材并显示“需检查”。
@@ -41,4 +41,16 @@
 
 自动更新：启动及每小时从 `https://facetimerecorder.mddxz.top/updates/appcast.xml` 检查签名更新；发现新版后提示安装。录制、暂停和保存期间延后检查及重启安装。更新覆盖当前应用，不并排安装历史版本。首次需要手动安装支持更新的 1.4.0。
 
-发布流程：`python3 Scripts/publish-release.py --app "build/Build/Products/Release/FaceTime Recorder.app" --notes Releases/1.4.0.txt --deploy`。使用 Apple 开发者证书签名及本机独立 Ed25519 更新密钥；只上传公开安装包、签名 feed 和 release.json。公网入口为 35.212.137.1，静态网站和下载文件保存在树莓派 `/opt/sites/facetimerecorder`。发布后校验公网版本和 SHA-256。发布检查另有 2 项 Python 测试。
+发布要求：Developer ID Application 签名、安全时间戳、Hardened Runtime、禁用调试授权、Apple 公证通过、附加并验证公证票据、Gatekeeper 校验通过，全部完成后才生成 Sparkle 签名并上传网站。开发证书或未公证的包不能发布。
+
+首次配置需要有权限的 Apple Developer Program 账号创建 Developer ID Application 证书并安装到本机钥匙串。公证凭据使用本地终端的 `xcrun notarytool store-credentials facetime-notary` 交互式保存到钥匙串；不要把密码或私钥写入仓库或聊天。
+
+发布步骤：
+
+1. 递增 project.yml 的版本及 build（已发布的 1.4.0 / 8 不可覆盖），准备对应版本的 Releases 文本。
+2. `Scripts/build.sh Release`（没有分发证书会直接停止）。
+3. `python3 Scripts/publish-release.py --app "build/Build/Products/Release/FaceTime Recorder.app" --notes Releases/新版本.txt --notary-profile facetime-notary --deploy`。
+
+脚本在临时副本上提交公证，等待 Apple 接受并检查公证日志，附加票据后重新打包；最后签名的 ZIP 包含公证票据。若已通过 Xcode 完成公证并附加票据，可不传 --notary-profile，但仍强制验证票据和 Gatekeeper。公证或校验失败不会上传安装包、feed 或 release.json。Apple 公证凭据及独立 Ed25519 更新私钥均留在 Mac，只上传公开安装包、签名 feed 和版本信息。
+
+公网入口为 35.212.137.1，网站和下载文件保存在树莓派 `/opt/sites/facetimerecorder`；发布后校验公网版本和 SHA-256。当前官网 1.4.0（8）是尚未公证的开发签名包，下载后可能被 macOS 拦截；本流程修改尚未产生新的公证版本。

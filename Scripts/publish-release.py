@@ -41,6 +41,53 @@ def validate_version(version, build):
         raise ValueError('CFBundleVersion must be an increasing positive integer')
 
 
+def validate_distribution_signature(signing):
+    if not re.search(r'^Authority=Developer ID Application:', signing, re.M):
+        raise ValueError('Public releases require a Developer ID Application certificate; Apple Development is for local testing')
+    if not re.search(r'^TeamIdentifier=(?!not set)\S+', signing, re.M):
+        raise ValueError('Missing signing team')
+    if not re.search(r'flags=.*\([^\n]*\bruntime\b', signing):
+        raise ValueError('Hardened Runtime must be enabled')
+    if not re.search(r'^Timestamp=', signing, re.M):
+        raise ValueError('A secure signing timestamp is required')
+
+
+def prepare_distribution(app, stage, profile=None):
+    """Work on a private copy; never modify a user's installed/downloaded app."""
+    run(['codesign', '--verify', '--deep', '--strict', app])
+    signing = run(['codesign', '-dv', '--verbose=4', app], capture_output=True).stderr
+    validate_distribution_signature(signing)
+    entitlements = run(['codesign', '-d', '--entitlements', ':-', app], capture_output=True).stdout
+    if entitlements and plistlib.loads(entitlements.encode()).get('com.apple.security.get-task-allow'):
+        raise ValueError('Debugging entitlement get-task-allow is forbidden in public releases')
+    distribution = stage/'application'/app.name
+    distribution.parent.mkdir()
+    run(['ditto', app, distribution])
+    if profile:
+        submission = stage/'notary-submission.zip'
+        run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', distribution, submission])
+        response = run(['xcrun', 'notarytool', 'submit', submission,
+                        '--keychain-profile', profile, '--wait', '--timeout', '20m',
+                        '--output-format', 'json'], capture_output=True)
+        result = json.loads(response.stdout)
+        if result.get('status') != 'Accepted':
+            raise ValueError('Apple notarization not accepted: '+json.dumps(result))
+        log = stage/'notarization-log.json'
+        run(['xcrun', 'notarytool', 'log', result['id'], '--keychain-profile', profile, log])
+        if log.exists():
+            issues = json.loads(log.read_text()).get('issues')
+            if issues:
+                raise ValueError('Review Apple notarization issues before publishing: '+json.dumps(issues))
+        print('Apple notarization accepted:', result.get('id'), flush=True)
+        run(['xcrun', 'stapler', 'staple', distribution])
+    # These gates apply even without --notary-profile, for an app already
+    # notarized in Xcode. There is deliberately no skip/force publishing flag.
+    run(['xcrun', 'stapler', 'validate', distribution])
+    run(['codesign', '--verify', '--deep', '--strict', distribution])
+    run(['spctl', '--assess', '--type', 'execute', '--verbose=4', distribution])
+    return distribution
+
+
 def validate_feed(feed, version, build, archive):
     items = ET.parse(feed).findall('./channel/item')
     if len(items) != 1:
@@ -109,6 +156,7 @@ def main():
     parser.add_argument('--app', required=True, type=Path)
     parser.add_argument('--notes', required=True, type=Path, help='Plain text release notes')
     parser.add_argument('--deploy', action='store_true')
+    parser.add_argument('--notary-profile', help='Keychain profile for Apple notarytool; omit only for an already stapled app')
     args = parser.parse_args()
     app = args.app.resolve()
     with (app/'Contents/Info.plist').open('rb') as f:
@@ -117,6 +165,9 @@ def main():
     validate_version(version, build)
     if info['CFBundleIdentifier'] != 'com.mdxz.facetime.recorder':
         raise ValueError('Wrong application bundle identifier')
+    # Fail before preparing or uploading any release when only a development
+    # certificate is installed, rather than publishing a Gatekeeper-blocked app.
+    validate_distribution_signature(run(['codesign', '-dv', '--verbose=4', app], capture_output=True).stderr)
     if not KEY.is_file() or KEY.stat().st_mode & 0o077:
         raise ValueError('A private signing key with owner-only permissions is required')
     public = run(['swift', ROOT/'Scripts/update-public-key.swift', KEY], capture_output=True).stdout.strip()
@@ -124,19 +175,17 @@ def main():
         raise ValueError('Application update key/feed does not match this publisher')
     if not info.get('SURequireSignedFeed') or not info.get('SUVerifyUpdateBeforeExtraction'):
         raise ValueError('Required update signature checks are disabled')
-    run(['codesign', '--verify', '--deep', '--strict', app])
-    signing = run(['codesign', '-dv', '--verbose=4', app], capture_output=True).stderr
-    if 'Signature=adhoc' in signing or not re.search(r'TeamIdentifier=(?!not set)\S+', signing):
-        raise ValueError('A real Apple code signature is required; local ad-hoc builds cannot be published')
     tools = ROOT/'build/SourcePackages/artifacts/sparkle/Sparkle/bin'
     if not (tools/'generate_appcast').is_file():
         raise ValueError('Resolve the Sparkle package dependencies first')
     release = ROOT/'dist'/f'{version}-{build}'
     release.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='fr-release-') as temp:
-        stage = Path(temp); archives = stage/'downloads'; archives.mkdir()
+        stage = Path(temp)
+        distribution = prepare_distribution(app, stage, args.notary_profile)
+        archives = stage/'downloads'; archives.mkdir()
         archive = archives/f'FaceTimeRecorder-{version}-{build}.zip'
-        run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', app, archive])
+        run(['ditto', '-c', '-k', '--sequesterRsrc', '--keepParent', distribution, archive])
         notes = html.escape(args.notes.read_text()).replace('\n', '<br>\n')
         archive.with_suffix('.html').write_text('<h2>'+html.escape(version)+'</h2><p>'+notes+'</p>')
         (stage/'updates').mkdir()
@@ -153,13 +202,16 @@ def main():
         manifest = dict(name='FaceTime Recorder', version=version, build=build, date=date.today().isoformat(),
                         file=archive.name, bytes=archive.stat().st_size, sha256=digest(archive),
                         min_macos=info.get('LSMinimumSystemVersion','15.0'),
-                        arch='universal' if len(archs)>1 else archs[0], preview=False, available=True, auto_update=True)
+                        arch='universal' if len(archs)>1 else archs[0], preview=False, available=True, auto_update=True,
+                        notarized=True)
         (stage/'release.json').write_text(json.dumps(manifest, ensure_ascii=False, indent=2)+'\n')
         # Copy only public artifacts, never private keys or the build tree.
         import shutil
         shutil.copy2(archive, release/archive.name)
         shutil.copy2(feed, release/'appcast.xml')
         shutil.copy2(stage/'release.json', release/'release.json')
+        if (stage/'notarization-log.json').exists():
+            shutil.copy2(stage/'notarization-log.json', release/'notarization-log.json')
         print('Prepared signed release:', release)
         if args.deploy:
             remote_stage = '/tmp/'+stage.name
