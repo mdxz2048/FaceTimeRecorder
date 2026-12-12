@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>FaceTime Recorder · 画面与声音，一次录好</title>
-  <meta name="description" content="为 FaceTime 设计的本地录制工具：通话画面、对方声音、你的麦克风，三条轨道写进一个 MP4。">
+  <meta name="description" content="在 Mac 上录制 FaceTime 画面、对方声音和麦克风。一个 MP4 保留混音与独立音轨，录制内容保存在本机。">
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="assets/icon.png" type="image/png">
-  <link rel="stylesheet" href="assets/site.css">
+  <link rel="stylesheet" href="assets/site.css?v=142">
 </head>
 <body style="--accent:#0a84ff">
   <header class="nav">
@@ -23,18 +23,19 @@
       <p class="eyebrow">macOS · 通话录制</p>
       <h1>FaceTime Recorder</h1>
       <p class="tagline">画面、对方声音、你的麦克风，一次录进一个 MP4。</p>
-      <p class="sub">为 FaceTime 设计的本地录制工具。不接管通话、不改系统输出，录完就能直接播放或分享。</p>
+      <p class="sub">通话照常用耳机或扬声器。录制内容保存在 Mac 上，播放时能听到双方，也能单独提取一方的声音。</p>
 
       <div class="cta">
-        <a class="btn" data-download href="#" aria-disabled="true">下载 for macOS</a>
+        <a class="btn" data-download href="#" aria-disabled="true">下载 macOS 版</a>
         <a class="link" href="#features">查看功能 ↓</a>
+        <a class="link" href="#preview" data-preview-link>1.4.2 功能预览 ↓</a>
       </div>
       <p class="meta" data-update-status>正在读取更新信息…</p>
       <p class="meta">
-        版本 <span data-rel="version">—</span> ·
+        下载版本 <span data-rel="version">—</span> ·
         <span data-rel="size">—</span> ·
         macOS <span data-rel="minmacos">15.0</span>+ ·
-        <span data-rel="arch">Apple Silicon</span>
+        <span data-rel="arch">—</span>
       </p>
     </section>
 
@@ -42,48 +43,72 @@
       <div class="visual-panel narrow">
         <img src="assets/window-idle.png" alt="FaceTime Recorder 录制窗口">
       </div>
-      <p class="visual-caption">392 × 78 的常驻小窗：两个音轨开关、状态灯、计时和录制按钮。</p>
+      <p class="visual-caption">勾选「对方声音」和「麦克风」，决定这次录下谁的声音。</p>
+    </section>
+
+    <section class="section wrap" id="preview" aria-labelledby="preview-title">
+      <div class="preview-panel">
+        <p class="preview-label" data-preview-label>1.4.2 · 功能预览</p>
+        <h2 id="preview-title">先点录制，再拨电话。</h2>
+        <p class="section-sub">还没打开 FaceTime？点击「录制」就开始计时，麦克风按你的选择录音。小窗会显示画面来源和音频状态。</p>
+        <dl class="call-states">
+          <div>
+            <dt>等待通话</dt>
+            <dd>正在等对方的第一段声音。即使电话已经接通，对方还没出声时也可能显示这个状态。</dd>
+          </div>
+          <div>
+            <dt>录制中</dt>
+            <dd>已收到对方声音。只要音频数据还在传输，对方暂停说话或静音都不会触发断流提醒。</dd>
+          </div>
+          <div>
+            <dt>音频恢复中</dt>
+            <dd>连续 5 秒收不到已接入的音频数据时，应用会自动重试。点击状态可查看哪一路受影响。</dd>
+          </div>
+        </dl>
+        <p class="scope-note"><strong>请留意「整个屏幕」提示。</strong>找不到 FaceTime 窗口时，主屏幕上的其他内容也会录进视频。自动切换成功后，小窗显示「仅窗口」。之前录下的桌面画面仍会保留。</p>
+        <p class="preview-availability" data-preview-info>此处介绍 1.4.2 的功能。下载版本见页面顶部。</p>
+      </div>
     </section>
 
     <section class="section wrap" id="features">
-      <h2>录一次，三轨都在。</h2>
-      <p class="section-sub">画面和两条声音分开录，后期想单独要哪一轨都可以。默认播放混音，原始轨道保留在同一个文件里。</p>
+      <h2>一个文件，三条音轨。</h2>
+      <p class="section-sub">同时开启两路声音时，MP4 里有一条混音轨和两条独立音轨。播放时默认听混音，剪辑时可以分别调整双方音量。</p>
 
       <div class="features">
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="13" rx="2.2"/><path d="M8 21h8M12 17.5V21"/><path d="m10.5 9 4 2.2-4 2.2z"/></svg></span>
-          <h3>通话画面，Retina 2×</h3>
-          <p>用 ScreenCaptureKit 抓取 FaceTime 窗口，H.264 由 VideoToolbox 硬件编码，画面保持清晰。</p>
+          <h3>录制通话画面</h3>
+          <p>用 macOS 的屏幕采集功能录制 FaceTime 窗口，以 H.264 编码保存画面。</p>
         </article>
 
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><path d="M3 12h2l1.5-5 2.5 11 2.5-8 2 5 1.5-3H21"/></svg></span>
           <h3>对方声音单独一轨</h3>
-          <p>读取 avconferenced 的音频 tap，48kHz 立体声旁路录制；不修改 FaceTime，也不接管系统输出。</p>
+          <p>直接采集通话音频，保存为 48 kHz 立体声。关闭麦克风后，仍能单独录下对方的声音。</p>
         </article>
 
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3M8.5 21h7"/></svg></span>
-          <h3>麦克风做干净</h3>
-          <p>高通、均衡、+20dB 增益、压缩和限幅一条链处理，人声更近、更稳，不容易爆音。</p>
+          <h3>调整麦克风音量</h3>
+          <p>过滤低频杂音，提升较轻的人声，同时限制突然过响的峰值。</p>
         </article>
 
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><path d="M4 9.5h3l5-3.5v12l-5-3.5H4z"/><path d="M16 9a4 4 0 0 1 0 6M18.8 6.5a7.5 7.5 0 0 1 0 11"/></svg></span>
           <h3>边录边听</h3>
-          <p>通话声音仍然从 Mac 扬声器播放，录制过程不影响正常交流，不需要改变通话习惯。</p>
+          <p>保留 Mac 当前的声音输出设置，通话时可以继续使用耳机或扬声器。</p>
         </article>
 
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><rect x="3.5" y="5" width="17" height="14" rx="3"/><path d="M9.5 9v6M14.5 9v6"/></svg></span>
           <h3>暂停与继续</h3>
-          <p>画面和两条音轨同步停写；继续后音画仍然对齐，不会出现越录越偏。</p>
+          <p>暂停时画面和声音一起停录。点击「继续」接着录，暂停的时间不会计入成片。</p>
         </article>
 
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><path d="m12 3 8 4.5-8 4.5-8-4.5L12 3Z"/><path d="m4 12 8 4.5 8-4.5M4 16.5 12 21l8-4.5"/></svg></span>
-          <h3>一个 MP4，三条音轨</h3>
-          <p>混音、对方声音、麦克风写进同一个文件；后两条默认静音，需要时可单独提取。</p>
+          <h3>每分钟保存一次</h3>
+          <p>每分钟校验一段录制内容，再追加到同一个 MP4。停止时只需处理剩余部分。</p>
         </article>
 
         <article class="feature">
@@ -95,7 +120,7 @@
         <article class="feature">
           <span class="feature-ico"><svg viewBox="0 0 24 24"><rect x="4.5" y="10" width="15" height="10" rx="2.4"/><path d="M8 10V7.5a4 4 0 0 1 8 0V10"/></svg></span>
           <h3>只在本地处理</h3>
-          <p>录制、编码、保存都在你的 Mac 上完成，不上传云端；界面会提醒你先征得对方同意。</p>
+          <p>录制、编码和保存都在你的 Mac 上完成，音视频不会上传到云端。</p>
         </article>
       </div>
     </section>
@@ -103,8 +128,8 @@
     <section class="section wrap">
       <div class="split">
         <div class="split-text">
-          <h2>停止之后，文件已经能播。</h2>
-          <p>点停止后显示「保存中」，完成即可一键打开视频。不需要再转码、合并或导出。</p>
+          <h2>保存完成，一键播放。</h2>
+          <p>点「停止」后，等小窗显示「已保存」，再点「打开」播放视频。</p>
           <p>默认播放的是混音轨；想单独听对方或自己的声音，在播放器里切换音轨即可。</p>
         </div>
         <div class="split-media">
@@ -132,9 +157,9 @@
     <section class="section wrap">
       <div class="split rev">
         <div class="split-text">
-          <h2>小窗，够用就好。</h2>
-          <p>「对方声音」和「麦克风」两个开关决定录哪几轨；状态灯和计时告诉你现在在做什么。</p>
-          <p>录制中按钮会变成暂停和停止，继续后从原来的位置接着写，音画不会重新起算。</p>
+          <h2>录了多久，保存了多少？</h2>
+          <p>计时器显示录制总时长，下方的进度条显示已写入成片的比例。第一分钟内，进度条可能还没有变化。</p>
+          <p>剩余空间不足 2 GB 时会提醒你。低于 512 MB 时，应用会停止采集并尝试保存。</p>
         </div>
         <div class="split-media">
           <img src="assets/window-rec.png" alt="录制中的 FaceTime Recorder 窗口">
@@ -144,16 +169,16 @@
 
     <section class="section wrap" id="install">
       <h2>安装</h2>
-      <p class="section-sub">需要 macOS 15.0 或更新版本，当前构建为 Apple Silicon（arm64）。</p>
+      <p class="section-sub">需要 macOS <span data-rel="minmacos">15.0</span> 或更新版本。<span data-rel="arch">—</span>。</p>
       <div class="install-box">
         <ol class="steps">
-          <li><strong>下载安装包</strong>，打开或解压后把 FaceTime Recorder 放入「应用程序」；已有旧版时选择替换。</li>
-          <li>首次启动请<strong>右键 → 打开</strong>。应用使用本地签名，没有经过 Apple 公证，直接双击会被 Gatekeeper 拦下。</li>
-          <li>按提示授予<strong>屏幕录制</strong>、<strong>麦克风</strong>和<strong>音频捕获</strong>权限，然后重启一次 App。</li>
-          <li>发起 FaceTime 通话，点「录制」开始；停止后在保存提示里直接打开文件。</li>
+          <li>解压下载的 ZIP，把 <strong>FaceTime Recorder</strong> 放入「应用程序」。<span data-signing>本站的 1.4.0 使用开发签名，尚未经过 Apple 公证，macOS 可能阻止启动。</span></li>
+          <li>安装包含 <strong>ffmpeg 和 ffprobe</strong> 的 FFmpeg 工具包。如果已安装 Homebrew，可以在终端运行 <code>brew install ffmpeg</code>。</li>
+          <li>按系统提示允许屏幕录制和音频捕获。要录下自己的声音，还需允许麦克风访问。按提示重新打开应用。</li>
+          <li>建议先打开 FaceTime 通话窗口，再点「录制」。停止并保存后，在「影片」下的 <strong>FaceTime Recorder</strong> 文件夹中查看 MP4。</li>
         </ol>
         <aside class="note">
-          <strong>关于录音：</strong>安装带自动更新的版本后，应用会检查本站发布的新版本，确认升级即可替换原应用。录制或保存期间不会安装更新。<br>录制前请确保通话对方知情并同意。应用不会上传任何内容，文件只保存在你选择的位置。
+          <strong>录制前请先征得对方同意。</strong>如果只想录制通话窗口，请先确认窗口已打开。1.4.0 在开始时找不到 FaceTime 窗口会录制整个主屏幕，之后不会自动切换。
         </aside>
       </div>
     </section>
@@ -163,10 +188,10 @@
         <div>
           <h2>下载 FaceTime Recorder</h2>
           <p>
-            版本 <span data-rel="version">—</span> · <span data-rel="size">—</span> ·
-            macOS <span data-rel="minmacos">15.0</span>+ · <span data-rel="arch">Apple Silicon</span>
+            下载版本 <span data-rel="version">—</span> · <span data-rel="size">—</span> ·
+            macOS <span data-rel="minmacos">15.0</span>+ · <span data-rel="arch">—</span>
           </p>
-          <p class="sha">SHA-256: <span data-rel="sha">—</span><button class="copy" type="button" data-copy>复制</button></p>
+          <p class="sha">SHA-256　<span data-rel="sha">—</span><button class="copy" type="button" data-copy>复制</button></p>
         </div>
         <a class="btn" data-download href="#" aria-disabled="true">下载 macOS 版</a>
       </div>
@@ -180,6 +205,6 @@
     </div>
   </footer>
 
-  <script src="assets/site.js" defer></script>
+  <script src="assets/site.js?v=142" defer></script>
 </body>
 </html>
