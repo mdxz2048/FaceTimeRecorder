@@ -520,3 +520,9 @@ h1 {
 @media (max-width: 760px) {
   .call-states { grid-template-columns: 1fr; }
 }
+
+.answers { margin-top: 28px; border-top: 1px solid var(--line); }
+.answers details { padding: 22px 0; border-bottom: 1px solid var(--line); }
+.answers summary { font-size: 18px; font-weight: 600; cursor: pointer; }
+.answers summary::marker { color: var(--accent); }
+.answers p { margin: 12px 0 0; max-width: 78ch; color: var(--muted); line-height: 1.75; }

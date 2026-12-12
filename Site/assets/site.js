@@ -47,7 +47,7 @@
       }
       $('[data-signing]').hidden = rel.version !== '1.4.0';
       $('[data-update-status]').textContent = rel.auto_update
-        ? '支持应用内更新。录制和保存期间会延后安装。'
+        ? '自动检查新版，确认后才安装。'
         : '请下载并手动安装此版本。';
 
       const available = rel.available !== false && rel.file;
