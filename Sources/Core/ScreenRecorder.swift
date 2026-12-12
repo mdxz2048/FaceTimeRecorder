@@ -63,7 +63,9 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     private(set) public var lastError: String?
     private(set) public var width: Int = 0
     private(set) public var height: Int = 0
-    /// Receives ScreenCaptureKit system-audio sample buffers.
+    private var lookingForWindow = false
+    private var lookupPending = false
+    var onDisplayChange: ((Bool) -> Void)?
     public var onInterruption: ((String) -> Void)?
     public var onVideoSample: ((CMSampleBuffer) -> Void)?
     public var onAudioSample: ((CMSampleBuffer) -> Void)?
@@ -142,23 +144,57 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         }
     }
 
-    /// The only window V1 records. Returns nil when FaceTime is not running or
-    /// screen-recording permission has not been granted yet.
-    public static func faceTimeWindowID() -> CGWindowID? {
-        listWindows().first(where: {
-            // Never capture ourselves: our own process is also called
-            // "FaceTime Recorder", which contains the substring "FaceTime".
-            guard $0.bundleID != Bundle.main.bundleIdentifier else { return false }
-            guard !$0.appName.localizedCaseInsensitiveContains("Recorder") else { return false }
-            if $0.bundleID == "com.apple.FaceTime" { return true }
-            // Localized owner names include "FaceTime通话".
-            return $0.appName.localizedCaseInsensitiveContains("FaceTime")
-        })?.id
+    static func preferredFaceTimeWindow(_ windows: [WindowOption]) -> WindowOption? {
+        windows.filter {
+            $0.bundleID == "com.apple.FaceTime" && $0.width >= 160 && $0.height >= 120
+        }.max { $0.width * $0.height < $1.width * $1.height }
+    }
+
+    private static func faceTimeWindow(in content: SCShareableContent) -> SCWindow? {
+        let candidates = content.windows.filter { $0.windowLayer == 0 && $0.isOnScreen }
+        let options = candidates.map {
+            WindowOption(id: $0.windowID, title: "", appName: "",
+                         bundleID: $0.owningApplication?.bundleIdentifier,
+                         width: Int($0.frame.width), height: Int($0.frame.height))
+        }
+        guard let target = preferredFaceTimeWindow(options) else { return nil }
+        return candidates.first { $0.windowID == target.id }
+    }
+
+    // The watchdog only initiates the asynchronous lookup. Neither the audio
+    // watchdog nor the writer waits for ScreenCaptureKit to enumerate windows.
+    func lookForFaceTimeWindow() {
+        lock.lock()
+        guard running, lookingForWindow, !lookupPending, let stream else { lock.unlock(); return }
+        lookupPending = true
+        lock.unlock()
+        SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { [weak self, weak stream] content, _ in
+            guard let self, let stream else { return }
+            let window = content.flatMap { Self.faceTimeWindow(in: $0) }
+            self.lock.lock()
+            defer { self.lock.unlock() }
+            guard self.running, self.stream === stream, let window else {
+                self.lookupPending = false
+                return
+            }
+            // Keep the same stream and output resolution across MP4 fragments.
+            stream.updateContentFilter(SCContentFilter(desktopIndependentWindow: window)) { [weak self, weak stream] error in
+                guard let self, let stream else { return }
+                self.lock.lock()
+                defer { self.lock.unlock() }
+                guard self.running, self.stream === stream else { return }
+                self.lookupPending = false
+                guard error == nil else { return } // Retry next tick, still showing full display.
+                self.lookingForWindow = false
+                self.onDisplayChange?(false)
+            }
+        }
     }
 
     public func start(displayID: CGDirectDisplayID?,
                       windowID: CGWindowID?,
                       outputURL: URL,
+                      followFaceTime: Bool = false,
                       framesPerSecond: Int = 30,
                       bitRate: Int = 20_000_000) throws {
         lock.lock()
@@ -181,6 +217,10 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
             throw ScreenRecorderError.streamStart(contentError?.localizedDescription ?? "no shareable content")
         }
 
+        let windowID = windowID ?? (followFaceTime ? Self.faceTimeWindow(in: content)?.windowID : nil)
+        lookingForWindow = followFaceTime && windowID == nil
+        lookupPending = false
+        onDisplayChange?(windowID == nil)
         let filter: SCContentFilter
         if let windowID {
             guard let window = content.windows.first(where: { $0.windowID == windowID }) else {
@@ -224,7 +264,8 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
         if #available(macOS 15.0, *) {
             configuration.captureMicrophone = false
         }
-        configuration.scalesToFit = false
+        configuration.scalesToFit = lookingForWindow
+        configuration.preservesAspectRatio = true
         if #available(macOS 14.0, *) {
             configuration.captureResolution = .best
         }

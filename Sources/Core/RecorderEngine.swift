@@ -165,14 +165,23 @@ public final class RecorderEngine: @unchecked Sendable {
 
             if configuration.recordRemote {
                 if let avConferencePID {
-                    try attachRemoteTap(processID: avConferencePID)
+                    do {
+                        try attachRemoteTap(processID: avConferencePID)
+                    } catch ProcessTapError.processNotFound {
+                        remoteFirstHostTime = mach_absolute_time()
+                        addEvent("通话音频尚未就绪，等待自动接入")
+                    } catch {
+                        remoteFirstHostTime = mach_absolute_time()
+                        session.setRemoteConnectionError(true)
+                        addEvent("无法接入对方音频，将自动重试：\(error)", level: "warning")
+                    }
                 } else {
                     // FaceTime has not started yet (no call placed). Wait for
                     // avconferenced and attach the tap the moment it appears;
                     // recording a source that can never contain call audio is
                     // worse than starting the remote track a little late.
                     remoteFirstHostTime = mach_absolute_time()
-                    addEvent("FaceTime 未运行：等待通话建立后自动接入对方声音", level: "warning")
+                    addEvent("正在等待通话音频，接入后会自动录制对方声音")
                 }
             } else {
                 remoteFirstHostTime = mach_absolute_time()
@@ -185,24 +194,15 @@ public final class RecorderEngine: @unchecked Sendable {
                 let recorder = ScreenRecorder()
                 recorder.onVideoSample = { [weak session] in session?.video($0) }
                 recorder.onInterruption = { [weak session] in session?.videoInterrupted($0) }
-                // V1 records FaceTime itself, not the whole desktop. Prefer an
-                // explicit window, then auto-detect the FaceTime window; fall
-                // back to the chosen/main display only if FaceTime is closed.
-                let autoWindowID = configuration.captureWindowID
-                    ?? ScreenRecorder.faceTimeWindowID().map { UInt32($0) }
-                let windowID: CGWindowID? = autoWindowID.map { UInt32($0) }
-                let displayID: CGDirectDisplayID? = windowID == nil
-                    ? (configuration.captureDisplayID ?? CGMainDisplayID())
-                    : nil
-                try recorder.start(displayID: displayID,
-                                   windowID: windowID,
-                                   outputURL: sessionFiles.video)
+                recorder.onDisplayChange = { [weak session] in session?.setCapturingDisplay($0) }
+                try recorder.start(displayID: configuration.captureDisplayID ?? CGMainDisplayID(),
+                                   windowID: configuration.captureWindowID,
+                                   outputURL: sessionFiles.video,
+                                   followFaceTime: configuration.captureWindowID == nil)
                 screen = recorder
                 session.videoStarted()
                 videoStartHostTime = mach_absolute_time()
-                addEvent(windowID == nil
-                         ? "未找到 FaceTime 窗口，已录制主显示器 \(recorder.width)x\(recorder.height)"
-                         : "正在录制 FaceTime 窗口 \(recorder.width)x\(recorder.height)")
+                addEvent(session.snapshot.capturingDisplay ? "正在录制整个显示器，等待 FaceTime 窗口" : "正在录制所选窗口")
             } else {
                 videoStartHostTime = mach_absolute_time()
             }
@@ -284,7 +284,9 @@ public final class RecorderEngine: @unchecked Sendable {
             let config = self.configuration
             let remote = self.remote
             let mic = self.mic
+            let screen = self.screen
             self.lock.unlock()
+            if active { screen?.lookForFaceTimeWindow() }
             guard let config else { return }
             if self.remoteRecovery.tick(enabled: config.recordRemote, active: active,
                                         frames: remote?.snapshot.frames) {
@@ -307,11 +309,22 @@ public final class RecorderEngine: @unchecked Sendable {
         lock.unlock()
         _ = oldRecorder?.stop()
         oldTap?.stop()
-        guard let pid = ProcessTapCapture.findProcess(named: "avconferenced") else { return }
+        guard let pid = ProcessTapCapture.findProcess(named: "avconferenced") else {
+            // Waiting for the process is cheap. Do not back off and miss the
+            // beginning of a call. Reserve backoff for failed device creation.
+            remoteRecovery = AudioRecovery()
+            pipeline?.setRemoteConnectionError(false)
+            return
+        }
         do {
             try attachRemoteTap(processID: pid, recovering: true)
-            addEvent("对方声音：检测到中断，已重建采集并继续", level: "warning")
+            pipeline?.setRemoteConnectionError(false)
+            addEvent("已接入对方音频")
+        } catch ProcessTapError.processNotFound {
+            remoteRecovery = AudioRecovery()
+            pipeline?.setRemoteConnectionError(false)
         } catch {
+            pipeline?.setRemoteConnectionError(true)
             addEvent("对方声音重建失败：\(error)", level: "error")
         }
     }

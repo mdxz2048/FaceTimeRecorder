@@ -56,6 +56,8 @@ struct ContentView: View {
             micOn: viewModel.settings.recordMicrophone,
             saveFraction: viewModel.saveFraction,
             storageWarning: viewModel.snapshot.saveStatus.warning != nil || viewModel.snapshot.saveStatus.stopReason != nil,
+            callAudio: viewModel.snapshot.saveStatus.callAudio,
+            capturingDisplay: viewModel.snapshot.saveStatus.capturingDisplay,
             audioWarning: viewModel.snapshot.saveStatus.audioWarning,
             reviewMessage: viewModel.lastResult?.reviewMessage,
             elapsedText: viewModel.compactElapsedText
@@ -89,7 +91,10 @@ struct ContentView: View {
     private func statusTapped() {
         switch viewModel.uiState {
         case .recording, .paused:
-            viewModel.recordingAlert = viewModel.snapshot.saveStatus.audioWarning
+            let status = viewModel.snapshot.saveStatus
+            let source = status.capturingDisplay ? "当前画面来源为整个屏幕，检测到 FaceTime 窗口后会自动切换。" : "当前仅录制窗口画面。"
+            let audio = status.audioWarning ?? (status.callAudio == .waiting ? "正在等待首次收到对方声音，无需重新开始录制。" : "")
+            viewModel.recordingAlert = [source, audio].filter { !$0.isEmpty }.joined(separator: "\n")
         case .finished:
             if let review = viewModel.lastResult?.reviewMessage { viewModel.recordingAlert = review }
             else { viewModel.openPrimaryFile() }

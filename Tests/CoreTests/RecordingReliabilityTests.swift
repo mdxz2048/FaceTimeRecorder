@@ -69,7 +69,8 @@ final class RecordingReliabilityTests: XCTestCase {
         clock = 11
         pipeline.poll()
         XCTAssertNotNil(pipeline.snapshot.warning)
-        XCTAssertTrue(pipeline.snapshot.audioWarning?.hasPrefix("麦克风已连续") == true)
+        XCTAssertTrue(pipeline.snapshot.audioWarning?.hasPrefix("麦克风未收到") == true)
+        XCTAssertEqual(pipeline.snapshot.callAudio, .disabled)
         free *= 4
         pipeline.audio(Array(repeating: 0.02, count: 9600), rate: 48000, remote: false)
         pipeline.poll()
@@ -180,5 +181,82 @@ extension RecordingReliabilityTests {
         pipeline.poll()
         XCTAssertTrue(pipeline.snapshot.stopReason?.contains("首帧") == true)
         pipeline.abortStartup()
+    }
+}
+
+extension RecordingReliabilityTests {
+    func testWaitingIsNotFailureAndLeadingSilenceDoesNotCreateAGap() throws {
+        var clock = 0.0
+        let p = try DurablePipeline(root: root, output: movie, video: false,
+                                    remote: true, mic: false, clock: { clock })
+        XCTAssertEqual(p.snapshot.callAudio, .waiting)
+        clock = 12
+        p.poll()
+        XCTAssertNil(p.snapshot.audioWarning)
+        p.audio(Array(repeating: 0, count: 9600), rate: 48000, remote: true)
+        p.poll()
+        XCTAssertEqual(p.snapshot.callAudio, .waiting)
+        clock = 23
+        p.poll()
+        XCTAssertEqual(p.snapshot.callAudio, .waiting)
+        XCTAssertNil(p.snapshot.audioWarning)
+        p.audio(Array(repeating: 0.01, count: 9600), rate: 48000, remote: true)
+        p.poll()
+        XCTAssertEqual(p.snapshot.callAudio, .receiving)
+        try p.finish()
+        XCTAssertNil(p.snapshot.reviewMessage)
+        try DurablePipeline.validate(movie, duration: 23, video: false, audioTracks: 2)
+    }
+
+    func testMutedBuffersRemainConnectedAndOnlyMissingBuffersTriggerRecovery() throws {
+        var clock = 0.0
+        let p = try DurablePipeline(root: root, output: movie, video: false,
+                                    remote: true, mic: false, clock: { clock })
+        let silence = Array(repeating: Float.zero, count: 9600)
+        clock = 0.1
+        p.audio(Array(repeating: 0.01, count: silence.count), rate: 48000, remote: true)
+        p.poll()
+        for _ in 0..<12 {
+            clock += 1
+            p.audio(silence, rate: 48000, remote: true)
+            p.poll()
+            XCTAssertEqual(p.snapshot.callAudio, .receiving)
+            XCTAssertNil(p.snapshot.audioWarning)
+        }
+        clock += 5.1
+        p.poll()
+        XCTAssertEqual(p.snapshot.callAudio, .recovering)
+        XCTAssertNotNil(p.snapshot.audioWarning)
+        p.audio(silence, rate: 48000, remote: true)
+        p.poll()
+        XCTAssertEqual(p.snapshot.callAudio, .receiving)
+        XCTAssertNil(p.snapshot.audioWarning)
+        p.abortStartup()
+    }
+
+    func testOnlyChoosesLargeEnoughAppleFaceTimeWindow() {
+        func window(_ id: UInt32, _ bundle: String, _ width: Int) -> WindowOption {
+            WindowOption(id: id, title: "FaceTime", appName: "FaceTime", bundleID: bundle,
+                         width: width, height: 400)
+        }
+        let others = [window(1, "com.mdxz.facetime.recorder", 1200),
+                      window(2, "com.apple.FaceTime", 80), window(3, "other", 1600)]
+        XCTAssertNil(ScreenRecorder.preferredFaceTimeWindow(others))
+        XCTAssertEqual(ScreenRecorder.preferredFaceTimeWindow(others + [
+            window(4, "com.apple.FaceTime", 300), window(5, "com.apple.FaceTime", 800)])?.id, 5)
+    }
+}
+
+extension RecordingReliabilityTests {
+    func testConnectionFailureIsVisibleEvenBeforeFirstSignal() throws {
+        let p = try DurablePipeline(root: root, output: movie, video: false, remote: true, mic: false)
+        p.setRemoteConnectionError(true)
+        p.poll()
+        XCTAssertNotNil(p.snapshot.audioWarning)
+        p.setRemoteConnectionError(false)
+        p.poll()
+        XCTAssertNil(p.snapshot.audioWarning)
+        XCTAssertEqual(p.snapshot.callAudio, .waiting)
+        p.abortStartup()
     }
 }

@@ -2,11 +2,17 @@ import AVFoundation
 import Foundation
 import Darwin
 
+enum CallAudioState: Sendable {
+    case disabled, waiting, receiving, recovering
+}
+
 public struct SaveStatus: Sendable {
     var savedSeconds = 0.0
     var recordedSeconds = 0.0
     var warning: String?
     var stopReason: String?
+    var callAudio: CallAudioState = .disabled
+    var capturingDisplay = false
     var audioWarning: String?
     var reviewMessage: String?
 }
@@ -34,6 +40,7 @@ final class DurablePipeline: @unchecked Sendable {
     private var nextIndex = 0
     private var remoteEnd: Int?
     private var micEnd: Int?
+    private var remoteConnectionError = false
     private var remoteHealth = TrackHealth()
     private var micHealth = TrackHealth()
     private var acceptedEnd = 0.0
@@ -46,6 +53,7 @@ final class DurablePipeline: @unchecked Sendable {
 
     init(root: URL, output: URL, video: Bool, remote: Bool, mic: Bool, clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }, space: @escaping (URL) throws -> Int64 = DurablePipeline.freeBytes) throws {
         now = clock; epoch = clock(); self.space = space
+        status.callAudio = remote ? .waiting : .disabled
         self.root = root; videoEnabled = video; remoteEnabled = remote; micEnabled = mic
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         reserved = root.appendingPathComponent("finish.reserve")
@@ -140,6 +148,14 @@ final class DurablePipeline: @unchecked Sendable {
         segments[index] = s
         return s
     }
+    func setRemoteConnectionError(_ failed: Bool) {
+        capture.async { [weak self] in self?.remoteConnectionError = failed }
+    }
+
+    func setCapturingDisplay(_ flag: Bool) {
+        lock.lock(); status.capturingDisplay = flag; lock.unlock()
+    }
+
     func videoStarted() { capture.sync { videoStartedAt = time() } }
     func poll() { capture.sync { maintain() } }
     private func maintain() {
@@ -153,12 +169,14 @@ final class DurablePipeline: @unchecked Sendable {
             if videoEnabled, lastVideoSample == nil, let videoStartedAt, elapsed - videoStartedAt >= 10 {
                 videoInterrupted("开始后 10 秒仍未收到首帧，请检查录屏权限和窗口状态")
             }
+            let call: CallAudioState = remoteEnabled ? remoteHealth.callState(at: elapsed) : .disabled
             var warnings: [String] = []
-            if remoteEnabled, remoteHealth.isQuiet(at: elapsed) { warnings.append("对方声音") }
-            if micEnabled, micHealth.isQuiet(at: elapsed) { warnings.append("麦克风") }
+            if call == .recovering || (remoteEnabled && remoteConnectionError) { warnings.append("对方声音") }
+            if micEnabled && elapsed - (micHealth.lastDelivery ?? 0) >= 5 { warnings.append("麦克风") }
             lock.lock()
+            status.callAudio = call
             status.warning = free >= 512*1024*1024 && free < 2*1024*1024*1024 ? "存储空间不足 2 GB" : nil
-            status.audioWarning = warnings.isEmpty ? nil : warnings.joined(separator: "、") + "已连续 10 秒未检测到声音，请检查通话和录音权限。录制仍在继续。"
+            status.audioWarning = warnings.isEmpty ? nil : warnings.joined(separator: "、") + "未收到音频数据，正在尝试恢复。录制仍在继续。"
             status.recordedSeconds = acceptedEnd
             lock.unlock()
             while Double(nextIndex+1)*60+2 < time() {
@@ -279,12 +297,17 @@ private struct TrackHealth {
     var hadGap = false
 
     mutating func observe(_ samples: [Float], begin: Double, end: Double) {
-        if let previous = lastDelivery, begin - previous >= 5 { hadGap = true }
+        if lastSignal != nil, let previous = lastDelivery, begin - previous >= 5 { hadGap = true }
         lastDelivery = end
         if samples.contains(where: { $0.isFinite && abs($0) > 0.00001 }) { lastSignal = end }
     }
 
-    func isQuiet(at time: Double) -> Bool { time - (lastSignal ?? 0) >= 10 }
+    // A process or a stream of silent buffers does not establish a call.
+    // Once a signal has arrived, mute is normal as long as buffers keep coming.
+    func callState(at time: Double) -> CallAudioState {
+        guard lastSignal != nil, let lastDelivery else { return .waiting }
+        return time - lastDelivery >= 5 ? .recovering : .receiving
+    }
 
     func review(_ name: String, at time: Double) -> String? {
         guard let lastDelivery else { return name + "未收到音频数据。" }

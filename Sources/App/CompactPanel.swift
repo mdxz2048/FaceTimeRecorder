@@ -19,6 +19,8 @@ struct CompactPanelModel: Equatable {
     var micOn: Bool = true
     var saveFraction: Double = 0
     var storageWarning = false
+    var callAudio: CallAudioState = .disabled
+    var capturingDisplay = false
     var audioWarning: String?
     var reviewMessage: String?
     var elapsedText: String = "00:00"
@@ -55,7 +57,7 @@ struct CompactRecorderPanel: View {
     var onOpen: () -> Void = {}
     var onStatusTap: () -> Void = {}
 
-    static let width: CGFloat = 392
+    static let width: CGFloat = 458
     static let height: CGFloat = 46
 
     private var locked: Bool {
@@ -135,9 +137,15 @@ struct CompactRecorderPanel: View {
                              override: model.blinkOverride)
                 }
                 if !statusText.isEmpty, model.phase != .saving {
-                    Text(statusText)
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(CompactPalette.secondary)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(statusText).font(.system(size: 11.5))
+                        if model.phase == .recording || model.phase == .paused {
+                            Text(model.capturingDisplay ? "整个屏幕" : "仅窗口")
+                                .font(.system(size: 10))
+                                .foregroundStyle(model.capturingDisplay ? Color.orange : CompactPalette.secondary)
+                        }
+                    }
+                    .foregroundStyle(CompactPalette.label)
                 }
                 VStack(alignment: .leading, spacing: 3) {
                 Text(model.elapsedText)
@@ -166,10 +174,12 @@ struct CompactRecorderPanel: View {
 
     private var dotColor: Color {
         switch model.phase {
-        case .recording: return model.audioWarning == nil ? CompactPalette.red : CompactPalette.amber
+        case .recording:
+            if model.audioWarning != nil { return .orange }
+            return model.callAudio == .waiting ? .yellow : CompactPalette.red
         case .paused: return CompactPalette.amber
         case .failed: return CompactPalette.red
-        case .finished: return model.reviewMessage == nil ? CompactPalette.blue : CompactPalette.amber
+        case .finished: return model.reviewMessage == nil ? .green : CompactPalette.amber
         case .idle, .preparing, .saving: return CompactPalette.idleDot
         }
     }
@@ -178,7 +188,9 @@ struct CompactRecorderPanel: View {
         switch model.phase {
         case .idle: return ""
         case .preparing: return "准备"
-        case .recording: return model.audioWarning == nil ? "" : "无声"
+        case .recording:
+            if model.audioWarning != nil { return "音频恢复中" }
+            return model.callAudio == .waiting ? "等待通话" : "录制中"
         case .paused: return "暂停"
         case .saving: return "保存中"
         case .finished: return model.reviewMessage == nil ? "已保存" : "需检查"
@@ -189,7 +201,10 @@ struct CompactRecorderPanel: View {
     private var statusHelp: String {
         switch model.phase {
         case .finished: return model.reviewMessage ?? "打开视频"
-        case .recording, .paused: return model.audioWarning ?? ""
+        case .recording, .paused:
+            if let warning = model.audioWarning { return warning }
+            if model.capturingDisplay { return "正在录制整个屏幕，检测到 FaceTime 窗口后自动切换。" }
+            return model.callAudio == .waiting ? "已开始录制，正在等待对方声音。" : "正在录制窗口画面"
         case .failed: return "查看失败原因"
         default: return ""
         }

@@ -737,22 +737,9 @@ final class RecorderViewModel: ObservableObject {
             log.add("窗口列表为空。", level: .warning)
             return
         }
-        let faceTime = windows.first { $0.appName.localizedCaseInsensitiveContains("FaceTime") }
-        if let faceTime = faceTime {
-            windowListNote = "检测到 FaceTime 窗口：\(faceTime.title)"
-        } else {
-            windowListNote = "未检测到 FaceTime 窗口（共 \(windows.count) 个窗口）。"
-        }
-        if let current = settings.captureWindowID,
-           windows.contains(where: { $0.id == current }) {
-            log.add("窗口列表已刷新：\(windows.count) 个。", level: .info)
-            return
-        }
-        if let faceTime = faceTime {
-            settings.captureWindowID = faceTime.id
-        } else if settings.captureWindowID == nil {
-            settings.captureWindowID = windows.first?.id
-        }
+        let faceTime = ScreenRecorder.preferredFaceTimeWindow(windows)
+        windowListNote = faceTime.map { "检测到 FaceTime 窗口：" + $0.title } ?? "未检测到 FaceTime 窗口。"
+        settings.captureWindowID = faceTime?.id
         log.add("窗口列表已刷新：\(windows.count) 个。", level: .info)
     }
 
@@ -1166,7 +1153,7 @@ final class RecorderViewModel: ObservableObject {
             microphoneUID: microphoneEnabled ? settings.microphoneUID : nil,
             monitorOutputUID: nil,
             captureDisplayID: fallbackDisplayID,
-            captureWindowID: settings.captureWindowID,
+            captureWindowID: settings.captureMode == .window ? settings.captureWindowID : nil,
             recordVideo: effectiveRecordVideo,
             recordMicrophone: microphoneEnabled,
             monitorEnabled: effectiveMonitorEnabled,
