@@ -265,6 +265,7 @@ public struct RecordingResult: Sendable {
     public let micWAVURL: URL?
     public let diagnosticsURL: URL
     public let durationSeconds: Double
+    public let reviewMessage: String?
 }
 
 public enum RecorderPaths {

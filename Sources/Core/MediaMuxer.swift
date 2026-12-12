@@ -45,6 +45,20 @@ public enum MediaMuxer {
         return nil
     }
 
+    static func probeURL(for ffmpeg: String) -> URL {
+        URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().appendingPathComponent("ffprobe")
+    }
+
+    static func environmentIssue(ffmpeg: String? = locateFFmpeg()) -> String? {
+        guard let ffmpeg, FileManager.default.isExecutableFile(atPath: ffmpeg) else {
+            return "缺少 ffmpeg，请安装完整的 FFmpeg 工具包。"
+        }
+        guard FileManager.default.isExecutableFile(atPath: probeURL(for: ffmpeg).path) else {
+            return "缺少 ffprobe，请在 ffmpeg 所在目录安装配套的 ffprobe 后再录制。"
+        }
+        return nil
+    }
+
     /// Pure argument builder so the mapping can be unit-tested without ffmpeg.
     /// Input order is always video (if any), remote (if any), mic (if any).
     public static func arguments(video: URL?,
@@ -127,7 +141,7 @@ public enum MediaMuxer {
             remoteStream = audioStream
             audioStream += 1
         }
-        if let micIndex {
+        if micIndex != nil {
             args += ["-map", "[micout]"]
             micStream = audioStream
             audioStream += 1
@@ -258,7 +272,7 @@ public enum MediaMuxer {
     static func probeTimeline(_ url: URL) throws -> TimelineProbe {
         guard let ffmpeg = locateFFmpeg() else { throw MediaMuxerError.ffmpegNotFound }
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: ffmpeg).deletingLastPathComponent().appendingPathComponent("ffprobe")
+        process.executableURL = probeURL(for: ffmpeg)
         process.arguments = ["-v", "error", "-show_entries",
                              "format=duration:stream=codec_type,duration,start_time", "-of", "json", url.path]
         let pipe = Pipe()
@@ -272,8 +286,8 @@ public enum MediaMuxer {
     }
 
     public static func probeDuration(_ url: URL) -> Double? {
-        let ffprobe = URL(fileURLWithPath: (locateFFmpeg() ?? "/opt/homebrew/bin/ffmpeg")
-            .replacingOccurrences(of: "/ffmpeg", with: "/ffprobe"))
+        guard let ffmpeg = locateFFmpeg() else { return nil }
+        let ffprobe = probeURL(for: ffmpeg)
         guard FileManager.default.isExecutableFile(atPath: ffprobe.path) else { return nil }
         let process = Process()
         process.executableURL = ffprobe

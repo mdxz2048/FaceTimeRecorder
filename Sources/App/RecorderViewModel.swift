@@ -537,7 +537,7 @@ final class RecorderViewModel: ObservableObject {
         }
     }
     @Published var lastFailure: AppFailure?
-    @Published var storageAlert: String?
+    @Published var recordingAlert: String?
     @Published var startBlockAlert: String?
 
     @Published private(set) var allDevices: [AudioDeviceInfo] = []
@@ -559,7 +559,7 @@ final class RecorderViewModel: ObservableObject {
     @Published private(set) var isPreparing = false
     @Published private(set) var isStopping = false
     @Published private(set) var frozenElapsed: TimeInterval?
-    @Published private(set) var ffmpegAvailable: Bool = MediaMuxer.locateFFmpeg() != nil
+    @Published private(set) var mediaToolIssue: String? = MediaMuxer.environmentIssue()
 
     let engine = RecorderEngine()
     let log = AppLog()
@@ -571,9 +571,6 @@ final class RecorderViewModel: ObservableObject {
     private var lastLoggedState: RecorderState = .idle
     private var loggedWarnings: Set<String> = []
     private var loggedErrors: Set<String> = []
-    private var remoteSilentSince: Date?
-    private var didLogRemoteSilence = false
-    private var routeCheckCounter = 0
     private var terminationCompletion: (() -> Void)?
 
     init() {
@@ -651,11 +648,11 @@ final class RecorderViewModel: ObservableObject {
     }
 
     var effectiveMonitorEnabled: Bool {
-        isAutotestMode ? settings.monitorEnabled : remoteAudioEnabled
+        isAutotestMode && settings.monitorEnabled
     }
 
     var effectiveTakeover: Bool {
-        isAutotestMode ? settings.takeOverSystemOutput : remoteAudioEnabled
+        isAutotestMode && settings.takeOverSystemOutput
     }
 
     // MARK: Lifecycle
@@ -679,7 +676,7 @@ final class RecorderViewModel: ObservableObject {
     }
 
     func refreshEnvironment() {
-        ffmpegAvailable = MediaMuxer.locateFFmpeg() != nil
+        mediaToolIssue = MediaMuxer.environmentIssue()
     }
 
     func refreshRouting() {
@@ -921,22 +918,10 @@ final class RecorderViewModel: ObservableObject {
         if !remoteAudioEnabled && !settings.recordMicrophone {
             return "请至少开启一个声音来源。"
         }
-        if remoteAudioEnabled {
-            if settings.remoteDeviceUID.isEmpty {
-                return "未找到 HomePod Flow 设备。"
-            }
-            guard let remote = selectedRemoteDevice else {
-                return "远端设备不可用，请在高级中选择。"
-            }
-            if remote.outputChannels == 0 { return "远端设备没有输出通道。" }
-            if effectiveMonitorEnabled && resolvedMonitorDevice == nil {
-                return "没有可用的物理监听输出。"
-            }
-        }
         if settings.recordMicrophone && settings.microphoneUID == nil {
             return "未找到麦克风。"
         }
-        if !remoteAudioEnabled && settings.recordMicrophone &&
+        if settings.recordMicrophone &&
             microphoneAuthorization != .authorized &&
             microphoneAuthorization != .notDetermined {
             return "麦克风权限未授予。"
@@ -947,9 +932,7 @@ final class RecorderViewModel: ObservableObject {
             }
             if displayOptions.isEmpty { return "未找到主显示器。" }
         }
-        if !ffmpegAvailable {
-            return "缺少视频生成工具。"
-        }
+        if let mediaToolIssue { return mediaToolIssue }
         return nil
     }
 
@@ -1077,16 +1060,6 @@ final class RecorderViewModel: ObservableObject {
         case .preparing, .stopping, .muxing:
             break
         case .idle, .finished, .failed:
-            if let reason = startBlockReason {
-                startBlockAlert = reason
-                log.add("无法开始：\(reason)", level: .warning)
-                if reason.contains("屏幕") {
-                    openSystemSettings(.screenCapture)
-                } else if reason.contains("麦克风") {
-                    openSystemSettings(.microphone)
-                }
-                return
-            }
             startRecording()
         }
     }
@@ -1121,6 +1094,7 @@ final class RecorderViewModel: ObservableObject {
         refreshPermissions()
         refreshEnvironment()
         if let reason = startBlockReason {
+            startBlockAlert = reason
             log.add("无法开始：\(reason)", level: .warning)
             return
         }
@@ -1144,6 +1118,7 @@ final class RecorderViewModel: ObservableObject {
         refreshRouting()
         refreshEnvironment()
         if let reason = startBlockReason {
+            startBlockAlert = reason
             log.add("无法开始：\(reason)", level: .warning)
             return
         }
@@ -1155,65 +1130,15 @@ final class RecorderViewModel: ObservableObject {
         lastSelfTest = nil
         uiState = .preparing
         isPreparing = true
-        storageAlert = nil
+        recordingAlert = nil
         frozenElapsed = nil
-        remoteSilentSince = nil
-        didLogRemoteSilence = false
-        routeCheckCounter = 0
         loggedWarnings.removeAll()
         loggedErrors.removeAll()
         lastLoggedState = .idle
 
-        let monitorDescription = effectiveMonitorEnabled ? actualMonitorName : "监听已关闭"
-        let remoteDescription = config.recordRemote
-            ? (selectedRemoteDevice?.name ?? config.remoteDeviceUID)
-            : "已关闭"
-        log.add("准备开始：远端 \(remoteDescription)，监听 \(monitorDescription)。",
-                level: .info)
-        if effectiveTakeover {
-            log.add("将在开始录制时接管系统默认输出；停止录制时恢复。", level: .warning)
-        } else if !config.recordRemote {
-            log.add("对方声音已关闭：不创建远端 tap，也不接管系统输出。", level: .warning)
-        } else {
-            log.add("本次不接管系统输出；远端轨可能为空。", level: .warning)
-            if isSystemOutputRoutedToRemote {
-                log.add("系统输出仍指向远端设备；Core 的远端 tap 可能仍会录入对方声音。", level: .warning)
-            }
-        }
-        if settings.recordMicrophone && microphoneAuthorization != .authorized {
-            log.add(remoteAudioEnabled
-                    ? "麦克风未授权：本次仅录制对方声音与画面。"
-                    : "麦克风未授权且对方声音已关闭：本次可能没有可用音轨。",
-                    level: .warning)
-        }
-
+        log.add(config.recordRemote ? "等待 FaceTime 通话音频，系统输出保持不变。" : "仅采集麦克风音频。", level: .info)
         let engine = self.engine
-        let skipSelfTest = self.isAutotestMode
         Task.detached(priority: .userInitiated) {
-            // Run the honest 1-second non-silence test with stricter app-side
-            // thresholds, then start Core without a second tone. Skipped when
-            // the user records only the microphone.
-            if config.recordRemote && !skipSelfTest {
-                let selfTest = engine.runSelfTest(deviceUID: config.remoteDeviceUID, seconds: 1.0)
-                let evaluation = SelfTestEvaluator.evaluate(selfTest)
-                guard evaluation.passed else {
-                    let failure = ErrorMapper.selfTestFailure(evaluation,
-                                                              result: selfTest,
-                                                              sessionDirectory: nil)
-                    await MainActor.run { [weak self] in
-                        self?.handleStartOutcome(.failure(failure))
-                    }
-                    return
-                }
-                await MainActor.run { [weak self] in
-                    self?.lastSelfTest = SelfTestOutcome(passed: true,
-                                                         title: evaluation.title,
-                                                         detail: evaluation.detail,
-                                                         code: evaluation.code,
-                                                         result: selfTest)
-                    self?.log.add("\(evaluation.title)：\(evaluation.detail)", level: .success)
-                }
-            }
             do {
                 let files = try engine.start(configuration: config, performSelfTest: false)
                 await MainActor.run { [weak self] in
@@ -1234,13 +1159,7 @@ final class RecorderViewModel: ObservableObject {
             settings.microphoneUID != nil
         let mainDisplayID = displayOptions.first(where: { $0.id == CGMainDisplayID() })?.id
             ?? displayOptions.first?.id
-        // Core prefers ScreenRecorder.faceTimeWindowID() and falls back to the
-        // main display. Its current validate() still rejects both capture IDs
-        // being nil when recordRemote is on, so pass the main display as the
-        // fallback instead of a user-selectable source.
-        let fallbackDisplayID = (effectiveRecordVideo && remoteAudioEnabled)
-            ? mainDisplayID
-            : nil
+        let fallbackDisplayID = effectiveRecordVideo ? mainDisplayID : nil
         return RecorderConfiguration(
             remoteDeviceUID: settings.remoteDeviceUID,
             recordRemote: remoteAudioEnabled,
@@ -1287,7 +1206,7 @@ final class RecorderViewModel: ObservableObject {
         isStopping = true
         frozenElapsed = snapshot.elapsed
         uiState = .stopping
-        log.add("正在保存视频（混音 / 对方 / 麦克风 三条音轨）…", level: .info)
+        log.add("正在保存并校验视频…", level: .info)
         let engine = self.engine
         Task.detached(priority: .userInitiated) {
             let result = engine.stop()
@@ -1319,13 +1238,17 @@ final class RecorderViewModel: ObservableObject {
         lastResult = result
         let hasPlayableFile = result.mp4URL != nil || result.mkvURL != nil
         if hasPlayableFile {
+            if let review = result.reviewMessage {
+                recordingAlert = review + "\n已保存可播放的部分，请打开文件检查。"
+                log.add(review, level: .warning)
+            }
             uiState = .finished
         } else {
             uiState = .failed
             let failure = ErrorMapper.genericFailure(
                 code: "mux_failed",
                 title: "保存结果需要检查",
-                detail: "最终校验未通过。已写入的 MP4 和未提交的分段素材均已保留；请查看诊断文件确认保存结果。",
+                detail: engine.lastError ?? "最终校验未通过，已保留现有素材和诊断文件。",
                 sessionDirectory: result.sessionDirectory)
             lastFailure = failure
             persistFailureLog(failure)
@@ -1333,7 +1256,7 @@ final class RecorderViewModel: ObservableObject {
         log.add("录制结束，时长 \(Self.formatDuration(result.durationSeconds))。",
                 level: hasPlayableFile ? .success : .warning)
         if let mp4 = result.mp4URL {
-            log.add("视频文件（三条音轨）：\(mp4.path)", level: .info)
+            log.add("视频文件：\(mp4.path)", level: .info)
         } else {
             log.add("视频未生成；请查看诊断与 WAV/MOV 素材。", level: .warning)
         }
@@ -1406,15 +1329,24 @@ final class RecorderViewModel: ObservableObject {
     }
 
     private func tick() {
+        guard uiState.isBusy, !isPreparing else { return }
+        let previous = snapshot.saveStatus
         let newSnapshot = engine.snapshot()
         snapshot = newSnapshot
+        if let warning = previous.warning, newSnapshot.saveStatus.warning == nil {
+            loggedWarnings.remove(warning)
+            if recordingAlert?.hasPrefix(warning) == true { recordingAlert = nil }
+        }
+        if let audio = newSnapshot.saveStatus.audioWarning, audio != previous.audioWarning {
+            log.add(audio, level: .warning)
+        }
         if let reason = newSnapshot.saveStatus.stopReason, !isStopping,
            uiState == .recording || uiState == .paused {
-            storageAlert = reason
+            recordingAlert = reason
             stopRecording()
         } else if let warning = newSnapshot.saveStatus.warning, !loggedWarnings.contains(warning) {
             loggedWarnings.insert(warning)
-            storageAlert = warning + "，空间继续下降时将自动停止并保存。"
+            recordingAlert = warning + "，空间继续下降时将自动停止并保存。"
         }
 
         if newSnapshot.state != lastLoggedState {
@@ -1435,59 +1367,19 @@ final class RecorderViewModel: ObservableObject {
             log.add("Core 错误：\(error)", level: .error)
         }
 
-        if isPreparing {
-            if newSnapshot.state == .recording {
-                isPreparing = false
-                uiState = .recording
-            }
-        }
-
         if isStopping {
             switch newSnapshot.state {
             case .muxing:
                 uiState = .muxing
-            case .finished:
-                uiState = .finished
-            case .failed:
-                uiState = .failed
+            case .finished, .failed:
+                break // handleStopResult publishes the result before enabling controls.
             default:
                 uiState = .stopping
             }
-        } else if !isPreparing && newSnapshot.state == .recording {
+        } else if newSnapshot.state == .recording {
             uiState = .recording
         }
 
-        if uiState == .recording {
-            if newSnapshot.remoteRMS < 0.0005 {
-                if remoteSilentSince == nil {
-                    remoteSilentSince = Date()
-                } else if !didLogRemoteSilence,
-                          let since = remoteSilentSince,
-                          Date().timeIntervalSince(since) >= 10 {
-                    didLogRemoteSilence = true
-                    log.add("远端已连续约 10 秒没有电平。请确认 FaceTime 正在使用 HomePod Flow 输出且对方有声音；录制仍在继续。",
-                            level: .warning)
-                }
-            } else {
-                remoteSilentSince = nil
-                didLogRemoteSilence = false
-            }
-        }
-
-        routeCheckCounter += 1
-        if routeCheckCounter >= 4 {
-            routeCheckCounter = 0
-            let previousUID = currentDefaultOutputUID
-            refreshRouting()
-            if previousUID != currentDefaultOutputUID, uiState == .recording {
-                if isSystemOutputRoutedToRemote {
-                    log.add("系统输出已切回远端设备：\(currentDefaultOutputName)。", level: .info)
-                } else {
-                    log.add("系统输出已从远端设备切走（当前：\(currentDefaultOutputName)）；FaceTime 远端可能静音。App 不会自动改回。",
-                            level: .warning)
-                }
-            }
-        }
     }
 
     // MARK: Result helpers

@@ -19,6 +19,8 @@ struct CompactPanelModel: Equatable {
     var micOn: Bool = true
     var saveFraction: Double = 0
     var storageWarning = false
+    var audioWarning: String?
+    var reviewMessage: String?
     var elapsedText: String = "00:00"
     /// Only used by the preview renderer; nil means "animate normally".
     var blinkOverride: Bool? = nil
@@ -164,10 +166,10 @@ struct CompactRecorderPanel: View {
 
     private var dotColor: Color {
         switch model.phase {
-        case .recording: return CompactPalette.red
+        case .recording: return model.audioWarning == nil ? CompactPalette.red : CompactPalette.amber
         case .paused: return CompactPalette.amber
         case .failed: return CompactPalette.red
-        case .finished: return CompactPalette.blue
+        case .finished: return model.reviewMessage == nil ? CompactPalette.blue : CompactPalette.amber
         case .idle, .preparing, .saving: return CompactPalette.idleDot
         }
     }
@@ -176,17 +178,18 @@ struct CompactRecorderPanel: View {
         switch model.phase {
         case .idle: return ""
         case .preparing: return "准备"
-        case .recording: return ""
+        case .recording: return model.audioWarning == nil ? "" : "无声"
         case .paused: return "暂停"
         case .saving: return "保存中"
-        case .finished: return "已保存"
+        case .finished: return model.reviewMessage == nil ? "已保存" : "需检查"
         case .failed: return "需检查"
         }
     }
 
     private var statusHelp: String {
         switch model.phase {
-        case .finished: return "打开视频"
+        case .finished: return model.reviewMessage ?? "打开视频"
+        case .recording, .paused: return model.audioWarning ?? ""
         case .failed: return "查看失败原因"
         default: return ""
         }

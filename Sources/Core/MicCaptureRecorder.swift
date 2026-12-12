@@ -82,6 +82,8 @@ public final class MicCaptureRecorder: @unchecked Sendable {
             converter = AVAudioConverter(from: canonical, to: outputFormat)
             if converter == nil {
                 stats.conversionError = "AVAudioConverter could not be created"
+                lock.unlock()
+                return
             }
         }
         inputBuffer = AVAudioPCMBuffer(pcmFormat: canonical, frameCapacity: 8_192)
@@ -148,6 +150,10 @@ public final class MicCaptureRecorder: @unchecked Sendable {
         let inputChannels = block.channels
 
         if let converter {
+            guard block.frames <= Int(inputBuffer.frameCapacity) else {
+                lock.lock(); stats.conversionError = "麦克风输入块过大"; lock.unlock()
+                return true
+            }
             inputBuffer.frameLength = AVAudioFrameCount(block.frames)
             if let destination = inputBuffer.floatChannelData {
                 block.samples.withUnsafeBufferPointer { pointer in
@@ -199,16 +205,18 @@ public final class MicCaptureRecorder: @unchecked Sendable {
         let isPaused = paused
         lock.unlock()
         guard !isPaused else { return }
+        var squares = 0.0
         var peak: Float = 0
         for frame in 0..<frames {
             for channel in 0..<2 {
                 let value = samples[frame * 2 + channel]
-                sumSquares += Double(value * value)
+                squares += Double(value * value)
                 peak = max(peak, abs(value))
             }
         }
         onSamples?(Array(UnsafeBufferPointer(start: samples, count: frames*2)), 48_000)
         lock.lock()
+        sumSquares += squares
         stats.frames += UInt64(frames)
         stats.peak = max(stats.peak, peak)
         stats.aecEnabled = false

@@ -80,6 +80,14 @@ final class DurablePipelineTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appendingPathComponent("failed").path))
     }
     func testDelayedFirstVideoFrameAndStaticTailMatchAudio() throws {
+        try verifyVideoTail(interrupted: false)
+    }
+
+    func testInterruptedVideoPreservesPlayableTailWithWarning() throws {
+        try verifyVideoTail(interrupted: true)
+    }
+
+    private func verifyVideoTail(interrupted: Bool) throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         var clock = 0.0
@@ -102,7 +110,9 @@ final class DurablePipelineTests: XCTestCase {
         clock = 3
         pipeline.audio([Float](repeating: 0.01, count: 48_000 * 4), rate: 48_000, remote: false)
         pipeline.drainCapture()
+        if interrupted { pipeline.videoInterrupted("测试中断") }
         try pipeline.finish()
+        XCTAssertEqual(pipeline.snapshot.reviewMessage != nil, interrupted)
         try DurablePipeline.validate(output, duration: 3, video: true, audioTracks: 2)
         XCTAssertEqual(pipeline.snapshot.savedSeconds, 3, accuracy: 0.01)
     }

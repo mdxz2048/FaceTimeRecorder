@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 
 /// Append-only MP4. A committed offset is recorded before any source is removed.
 /// A failed append is rolled back. This is deliberately not byte-concatenation.
@@ -11,10 +12,19 @@ final class FragmentStore {
     let url: URL
     init(url: URL) throws {
         self.url = url
-        guard !FileManager.default.fileExists(atPath: url.path) else { throw Failure.message("成品路径已存在") }
-        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { throw Failure.message("无法创建成品") }
-        inode = (try FileManager.default.attributesOfItem(atPath: url.path)[.systemFileNumber] as? NSNumber)?.uint64Value ?? 0
-        output = try FileHandle(forWritingTo: url)
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        guard fd >= 0 else { throw Failure.message("无法创建成品：" + String(cString: strerror(errno))) }
+        output = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(fd, &info) == 0 else { throw Failure.message("无法读取成品文件信息") }
+        inode = UInt64(info.st_ino)
+    }
+
+    func discardIfEmpty() {
+        guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              (attributes[.systemFileNumber] as? NSNumber)?.uint64Value == inode,
+              (attributes[.size] as? NSNumber)?.uint64Value == 0 else { return }
+        try? FileManager.default.removeItem(at: url)
     }
     enum Failure: Error, CustomStringConvertible {
         case message(String)

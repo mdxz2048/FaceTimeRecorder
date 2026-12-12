@@ -540,6 +540,7 @@ private func runSession(options: ProbeOptions) -> Int32 {
         let deadline = Date().addingTimeInterval(max(1, options.seconds))
         while Date() < deadline {
             let snapshot = engine.snapshot()
+            if let reason = snapshot.saveStatus.stopReason { print(reason); break }
             print(String(format: "t=%.1fs remoteRMS=%.4f micRMS=%.4f fill=%d ovf=%llu under=%llu",
                          snapshot.elapsed, snapshot.remoteRMS, snapshot.micRMS,
                          snapshot.monitorFillFrames, snapshot.monitorOverflows,
@@ -554,6 +555,8 @@ private func runSession(options: ProbeOptions) -> Int32 {
         sessionTone?.stop()
         print("session finished: \(result.sessionDirectory.path)")
         print("duration: \(String(format: "%.2f", result.durationSeconds)) s")
+        if let review = result.reviewMessage { print(review) }
+        if let mp4 = result.mp4URL { print("mp4: \(mp4.path)") }
         if let mkv = result.mkvURL { print("mkv: \(mkv.path)") }
         if let diagnostics = try? Data(contentsOf: result.diagnosticsURL),
            let text = String(data: diagnostics, encoding: .utf8) {

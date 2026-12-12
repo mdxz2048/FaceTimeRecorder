@@ -7,6 +7,8 @@ public struct SaveStatus: Sendable {
     var recordedSeconds = 0.0
     var warning: String?
     var stopReason: String?
+    var audioWarning: String?
+    var reviewMessage: String?
 }
 
 /// Separate capture and save queues. No capture restart at segment boundaries.
@@ -32,11 +34,14 @@ final class DurablePipeline: @unchecked Sendable {
     private var nextIndex = 0
     private var remoteEnd: Int?
     private var micEnd: Int?
+    private var remoteHealth = TrackHealth()
+    private var micHealth = TrackHealth()
     private var acceptedEnd = 0.0
     private var width = 0, height = 0
     private var lastVideoSample: CMSampleBuffer?
+    private var videoStartedAt: Double?
     private let slots = DispatchSemaphore(value: 12)
-    private var reserved: URL
+    private let reserved: URL
     private static let reserveBytes = 64 * 1024 * 1024
 
     init(root: URL, output: URL, video: Bool, remote: Bool, mic: Bool, clock: @escaping () -> Double = { ProcessInfo.processInfo.systemUptime }, space: @escaping (URL) throws -> Int64 = DurablePipeline.freeBytes) throws {
@@ -47,11 +52,18 @@ final class DurablePipeline: @unchecked Sendable {
         let free = try space(root)
         guard free > 512 * 1024 * 1024 else { throw FragmentStore.Failure.message("空间不足：至少需要 512 MB 才能开始录制") }
         // Reserve actual blocks, not a sparse file.
-        FileManager.default.createFile(atPath: reserved.path, contents: nil)
-        let h = try FileHandle(forWritingTo: reserved)
+        let reserveURL = reserved
+        var initialized = false
+        let fd = open(reserveURL.path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else {
+            throw FragmentStore.Failure.message("无法预留收尾空间")
+        }
+        defer { if !initialized { try? FileManager.default.removeItem(at: reserveURL) } }
+        let h = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
         for _ in 0..<64 { try h.write(contentsOf: Data(repeating: 0, count: 1024*1024)) }
         try h.synchronize(); try h.close()
         store = try FragmentStore(url: output)
+        initialized = true
         let timer = DispatchSource.makeTimerSource(queue: capture)
         timer.schedule(deadline: .now()+1, repeating: 1)
         timer.setEventHandler { [weak self] in self?.maintain() }
@@ -91,10 +103,13 @@ final class DurablePipeline: @unchecked Sendable {
         let arrived = now()
         submit { [self] in
             guard pausedAt == nil, rate > 0 else { return }
+            guard remote ? remoteEnabled : micEnabled else { return }
             let count = values.count/2
             guard count > 0 else { return }
             let duration = Double(count)/rate
             let end = max(0,time()-(now()-arrived)), begin = max(0,end-duration)
+            if remote { remoteHealth.observe(values, begin: begin, end: end) }
+            else { micHealth.observe(values, begin: begin, end: end) }
             // Use sample counts within a continuous run; only pad real gaps.
             let observed = Int(begin*48_000)
             var start = (remote ? remoteEnd : micEnd) ?? observed
@@ -125,6 +140,7 @@ final class DurablePipeline: @unchecked Sendable {
         segments[index] = s
         return s
     }
+    func videoStarted() { capture.sync { videoStartedAt = time() } }
     func poll() { capture.sync { maintain() } }
     private func maintain() {
         guard !stopping else { return }
@@ -133,8 +149,18 @@ final class DurablePipeline: @unchecked Sendable {
             // 20 Mb/s video + two float PCM tracks + temporary encoded segment.
             // Leave enough for the active minute AND the pending save queue.
             if free < 512*1024*1024 { fail("存储空间不足，已停止采集并保存剩余内容") }
-            else if free < 2*1024*1024*1024 { lock.lock(); status.warning = "存储空间不足 2 GB"; lock.unlock() }
-            lock.lock(); status.recordedSeconds = acceptedEnd; lock.unlock()
+            let elapsed = time()
+            if videoEnabled, lastVideoSample == nil, let videoStartedAt, elapsed - videoStartedAt >= 10 {
+                videoInterrupted("开始后 10 秒仍未收到首帧，请检查录屏权限和窗口状态")
+            }
+            var warnings: [String] = []
+            if remoteEnabled, remoteHealth.isQuiet(at: elapsed) { warnings.append("对方声音") }
+            if micEnabled, micHealth.isQuiet(at: elapsed) { warnings.append("麦克风") }
+            lock.lock()
+            status.warning = free >= 512*1024*1024 && free < 2*1024*1024*1024 ? "存储空间不足 2 GB" : nil
+            status.audioWarning = warnings.isEmpty ? nil : warnings.joined(separator: "、") + "已连续 10 秒未检测到声音，请检查通话和录音权限。录制仍在继续。"
+            status.recordedSeconds = acceptedEnd
+            lock.unlock()
             while Double(nextIndex+1)*60+2 < time() {
                 let s = try segment(nextIndex); nextIndex += 1
                 try seal(s,duration: 60)
@@ -196,19 +222,74 @@ final class DurablePipeline: @unchecked Sendable {
             throw FragmentStore.Failure.message(String(format: "成片时间轴校验失败：预计 %.3f 秒，读取 %.3f 秒；文件已保留", duration, actual))
         }
     }
+    func videoInterrupted(_ reason: String) {
+        guard videoEnabled else { return }
+        let message = "画面采集中断，录制已提前结束：" + reason
+        lock.lock()
+        if status.reviewMessage == nil { status.reviewMessage = message }
+        if status.stopReason == nil { status.stopReason = message }
+        lock.unlock()
+    }
+
+    func abortStartup() {
+        timer?.cancel()
+        timer = nil
+        capture.sync {
+            stopping = true
+            try? FileManager.default.removeItem(at: reserved)
+            for segment in segments.values {
+                try? segment.close(duration: min(60, max(0.001, acceptedEnd - Double(segment.index)*60)))
+            }
+            segments.removeAll()
+        }
+        save.sync { store.discardIfEmpty() }
+    }
+
     func drainCapture() { capture.sync {} }
     func finish() throws {
         timer?.cancel(); timer = nil
+        // Even if closing a tail segment fails, wait for earlier saves before
+        // returning control or allowing the app to terminate.
+        defer { save.sync { store.discardIfEmpty() } }
         // Stop producers first, then drain all accepted work and flush the tail.
         try capture.sync {
             stopping = true
             try? FileManager.default.removeItem(at:reserved)
+            let elapsed = max(acceptedEnd, time())
+            var notes: [String] = []
+            if remoteEnabled, let note = remoteHealth.review("对方声音", at: elapsed) { notes.append(note) }
+            if micEnabled, let note = micHealth.review("麦克风", at: elapsed) { notes.append(note) }
+            lock.lock()
+            if let message = status.reviewMessage { notes.insert(message, at: 0) }
+            status.reviewMessage = notes.isEmpty ? nil : notes.joined(separator: "\n")
+            lock.unlock()
             for i in segments.keys.sorted() { if let s = segments[i] { try seal(s,duration:min(60,max(0.001,acceptedEnd-Double(i)*60))) } }
         }
         save.sync {}
         let s = snapshot
         guard !FileManager.default.fileExists(atPath:root.appendingPathComponent("failed").path),s.savedSeconds >= acceptedEnd-0.25 else { throw FragmentStore.Failure.message(s.stopReason ?? "保存未完成，素材已保留") }
         try Self.validate(store.url,duration:acceptedEnd,video:videoEnabled,audioTracks:1+(remoteEnabled ? 1 : 0)+(micEnabled ? 1 : 0))
+    }
+}
+
+/// Observe source PCM before padding. Padded silence must not count as capture.
+private struct TrackHealth {
+    var lastSignal: Double?
+    var lastDelivery: Double?
+    var hadGap = false
+
+    mutating func observe(_ samples: [Float], begin: Double, end: Double) {
+        if let previous = lastDelivery, begin - previous >= 5 { hadGap = true }
+        lastDelivery = end
+        if samples.contains(where: { $0.isFinite && abs($0) > 0.00001 }) { lastSignal = end }
+    }
+
+    func isQuiet(at time: Double) -> Bool { time - (lastSignal ?? 0) >= 10 }
+
+    func review(_ name: String, at time: Double) -> String? {
+        guard let lastDelivery else { return name + "未收到音频数据。" }
+        guard lastSignal != nil else { return name + "全程未检测到声音。" }
+        return hadGap || time - lastDelivery >= 5 ? name + "采集中断过，部分声音可能缺失。" : nil
     }
 }
 

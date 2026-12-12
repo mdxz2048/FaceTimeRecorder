@@ -81,17 +81,9 @@ public final class RecorderEngine: @unchecked Sendable {
     private var didTakeOverOutput = false
     private var remoteDeviceInfo: AudioDeviceInfo?
     private var tapDescriptorValue: TapDescriptor?
-    private var remoteTapWatcher: DispatchSourceTimer?
-    private let remoteTapQueue = DispatchQueue(label: "com.mdxz.facetime.recorder.tap-watch")
-    private var audioWatchdog: DispatchSourceTimer?
-    private let audioWatchQueue = DispatchQueue(label: "com.mdxz.facetime.recorder.audio-watch")
-    private var remoteStallTicks = 0
-    private var micStallTicks = 0
-    private var lastRemoteFrames: UInt64 = 0
-    private var lastMicFrames: UInt64 = 0
-    private var lastRemoteAdvance = Date()
-    private var lastMicAdvance = Date()
-    private var audioRebuilds = 0
+    private let audioWatchdog = RecoveryWatchdog()
+    private var remoteRecovery = AudioRecovery()
+    private var micRecovery = AudioRecovery()
 
     public init() {}
 
@@ -121,6 +113,11 @@ public final class RecorderEngine: @unchecked Sendable {
             lock.unlock()
             throw RecorderEngineError.alreadyRecording
         }
+        files = nil
+        pipeline = nil
+        startedAt = nil
+        tapDescriptorValue = nil
+        self.configuration = nil
         stateValue = .preparing
         lastErrorValue = nil
         events = []
@@ -143,7 +140,9 @@ public final class RecorderEngine: @unchecked Sendable {
             addEvent("output file: \(finalVideo.path)")
             progress("session directory created")
 
-            pipeline = try DurablePipeline(root: directory, output: finalVideo, video: configuration.recordVideo, remote: configuration.recordRemote, mic: configuration.recordMicrophone)
+            let session = try DurablePipeline(root: directory, output: finalVideo, video: configuration.recordVideo, remote: configuration.recordRemote, mic: configuration.recordMicrophone)
+
+            lock.lock(); pipeline = session; lock.unlock()
 
             // Remote audio always comes from the avconferenced process tap.
             // ScreenCaptureKit system audio deliberately excludes call audio
@@ -166,8 +165,7 @@ public final class RecorderEngine: @unchecked Sendable {
 
             if configuration.recordRemote {
                 if let avConferencePID {
-                    try attachRemoteTap(processID: avConferencePID,
-                                        sessionFiles: sessionFiles)
+                    try attachRemoteTap(processID: avConferencePID)
                 } else {
                     // FaceTime has not started yet (no call placed). Wait for
                     // avconferenced and attach the tap the moment it appears;
@@ -175,7 +173,6 @@ public final class RecorderEngine: @unchecked Sendable {
                     // worse than starting the remote track a little late.
                     remoteFirstHostTime = mach_absolute_time()
                     addEvent("FaceTime 未运行：等待通话建立后自动接入对方声音", level: "warning")
-                    startRemoteTapWatcher(sessionFiles: sessionFiles)
                 }
             } else {
                 remoteFirstHostTime = mach_absolute_time()
@@ -186,7 +183,8 @@ public final class RecorderEngine: @unchecked Sendable {
             // the tap aggregate is still starting.
             if configuration.recordVideo {
                 let recorder = ScreenRecorder()
-                recorder.onVideoSample = { [weak self] in self?.pipeline?.video($0) }
+                recorder.onVideoSample = { [weak session] in session?.video($0) }
+                recorder.onInterruption = { [weak session] in session?.videoInterrupted($0) }
                 // V1 records FaceTime itself, not the whole desktop. Prefer an
                 // explicit window, then auto-detect the FaceTime window; fall
                 // back to the chosen/main display only if FaceTime is closed.
@@ -200,6 +198,7 @@ public final class RecorderEngine: @unchecked Sendable {
                                    windowID: windowID,
                                    outputURL: sessionFiles.video)
                 screen = recorder
+                session.videoStarted()
                 videoStartHostTime = mach_absolute_time()
                 addEvent(windowID == nil
                          ? "未找到 FaceTime 窗口，已录制主显示器 \(recorder.width)x\(recorder.height)"
@@ -213,7 +212,7 @@ public final class RecorderEngine: @unchecked Sendable {
                 let mic = try MicCaptureRecorder(input: micInput,
                                                  wavURL: sessionFiles.micWAV,
                                                  format: micFormatValue, streaming: true)
-                mic.onSamples = { [weak self] in self?.pipeline?.audio($0, rate: $1, remote: false) }
+                mic.onSamples = { [weak session] in session?.audio($0, rate: $1, remote: false) }
                 self.mic = mic
                 mic.start()
             }
@@ -222,9 +221,9 @@ public final class RecorderEngine: @unchecked Sendable {
             startedAt = Date()
             pausedAccumulated = 0
             pauseBeganAt = nil
+            startAudioWatchdog(sessionFiles: sessionFiles)
             stateValue = .recording
             lock.unlock()
-            startAudioWatchdog(sessionFiles: sessionFiles)
             addEvent("录制开始")
             return sessionFiles
         } catch {
@@ -238,9 +237,7 @@ public final class RecorderEngine: @unchecked Sendable {
     /// Creates the process tap for FaceTime's call audio and starts writing the
     /// remote track. Also used for late attachment when the call starts after
     /// the recording did.
-    private func attachRemoteTap(processID: pid_t, sessionFiles: SessionFiles,
-                                 append: Bool = false,
-                                 padSeconds: Double = 0) throws {
+    private func attachRemoteTap(processID: pid_t, recovering: Bool = false) throws {
         let tap = ProcessTapCapture()
         let descriptor = try tap.start(processID: processID)
         let remote = try RemoteAudioRecorder(source: tap,
@@ -248,12 +245,10 @@ public final class RecorderEngine: @unchecked Sendable {
                                              labels: ["FL", "FR"],
                                              mode: .stereoDownmix,
                                              wavURL: nil,
-                                             monitorRing: nil,
-                                             append: append)
-        remote.onSamples = { [weak self] in self?.pipeline?.audio($0, rate: $1, remote: true) }
-        if padSeconds > 0 { remote.padSilence(seconds: padSeconds) }
+                                             monitorRing: nil)
+        remote.onSamples = { [weak pipeline] in pipeline?.audio($0, rate: $1, remote: true) }
         lock.lock()
-        let allowed = stateValue == .preparing || stateValue == .recording || stateValue == .paused
+        let allowed = recovering ? stateValue == .recording : stateValue == .preparing
         guard allowed else {
             lock.unlock()
             tap.stop()
@@ -262,10 +257,9 @@ public final class RecorderEngine: @unchecked Sendable {
         self.processTap = tap
         self.tapDescriptorValue = descriptor
         self.remote = remote
-        let wasPaused = stateValue == .paused
-        lock.unlock()
-        if wasPaused { remote.setPaused(true) }
         remote.start()
+        lock.unlock()
+        guard !recovering else { return }
         let deadline = Date().addingTimeInterval(1.5)
         while Date() < deadline {
             if remote.snapshot.frames > 0 { break }
@@ -278,119 +272,34 @@ public final class RecorderEngine: @unchecked Sendable {
         addEvent("远端音频：avconferenced 进程 tap (pid \(processID))")
     }
 
-    /// Polls for avconferenced so a recording started before the call still
-    /// gets the other party once FaceTime comes up.
-    private func startRemoteTapWatcher(sessionFiles: SessionFiles) {
-        stopRemoteTapWatcher()
-        let timer = DispatchSource.makeTimerSource(queue: remoteTapQueue)
-        timer.schedule(deadline: .now() + 2, repeating: 2)
-        timer.setEventHandler { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            let active = self.stateValue == .recording || self.stateValue == .paused
-            let alreadyAttached = self.remote != nil
-            self.lock.unlock()
-            guard active, !alreadyAttached else {
-                timer.cancel()
-                return
-            }
-            guard let pid = ProcessTapCapture.findProcess(named: "avconferenced") else { return }
-            do {
-                try self.attachRemoteTap(processID: pid, sessionFiles: sessionFiles)
-                timer.cancel()
-            } catch {
-                // FaceTime may still be starting up; retry on the next tick.
-            }
-        }
-        lock.lock(); remoteTapWatcher = timer; lock.unlock()
-        timer.resume()
-    }
-
-    private func stopRemoteTapWatcher() {
-        lock.lock()
-        let timer = remoteTapWatcher
-        remoteTapWatcher = nil
-        lock.unlock()
-        timer?.cancel()
-    }
-
-    // MARK: - Capture watchdog
-
-    /// FaceTime activates its voice-processing graph the moment a call
-    /// connects. That tears down the shared devices, so both the process tap
-    /// and the HAL microphone stop delivering. Watch delivery and rebuild the
-    /// affected capture, appending to the same WAV so the track stays one file
-    /// and keeps its timeline.
+    // One serial queue owns retries for both late attachment and interrupted
+    // devices. A failed rebuild leaves a nil recorder, which must be retried.
     private func startAudioWatchdog(sessionFiles: SessionFiles) {
-        stopAudioWatchdog()
-        remoteStallTicks = 0
-        micStallTicks = 0
-        lastRemoteFrames = 0
-        lastMicFrames = 0
-        lastRemoteAdvance = Date()
-        lastMicAdvance = Date()
-        audioRebuilds = 0
-        let timer = DispatchSource.makeTimerSource(queue: audioWatchQueue)
-        timer.schedule(deadline: .now() + 1, repeating: 1)
-        timer.setEventHandler { [weak self] in
+        remoteRecovery = AudioRecovery()
+        micRecovery = AudioRecovery()
+        audioWatchdog.start { [weak self] in
             guard let self else { return }
             self.lock.lock()
-            let state = self.stateValue
-            let remoteRec = self.remote
-            let micRec = self.mic
+            let active = self.stateValue == .recording
+            let config = self.configuration
+            let remote = self.remote
+            let mic = self.mic
             self.lock.unlock()
-            guard state == .recording else {
-                if state == .paused {
-                    self.remoteStallTicks = 0
-                    self.micStallTicks = 0
-                }
-                return
+            guard let config else { return }
+            if self.remoteRecovery.tick(enabled: config.recordRemote, active: active,
+                                        frames: remote?.snapshot.frames) {
+                self.rebuildRemoteGraph()
             }
-            if let remoteRec {
-                let frames = remoteRec.snapshot.frames
-                if frames > self.lastRemoteFrames {
-                    self.lastRemoteFrames = frames
-                    self.lastRemoteAdvance = Date()
-                    self.remoteStallTicks = 0
-                } else {
-                    self.remoteStallTicks += 1
-                    if self.remoteStallTicks >= 5 {
-                        self.rebuildRemoteGraph(sessionFiles: sessionFiles)
-                    }
-                }
-            }
-            if let micRec {
-                let frames = micRec.snapshot.frames
-                if frames > self.lastMicFrames {
-                    self.lastMicFrames = frames
-                    self.lastMicAdvance = Date()
-                    self.micStallTicks = 0
-                } else {
-                    self.micStallTicks += 1
-                    if self.micStallTicks >= 5 {
-                        self.rebuildMicrophoneGraph(sessionFiles: sessionFiles)
-                    }
-                }
+            if self.micRecovery.tick(enabled: config.recordMicrophone, active: active,
+                                     frames: mic?.snapshot.frames) {
+                self.rebuildMicrophoneGraph(sessionFiles: sessionFiles)
             }
         }
-        lock.lock(); audioWatchdog = timer; lock.unlock()
-        timer.resume()
     }
 
-    private func stopAudioWatchdog() {
+    private func rebuildRemoteGraph() {
         lock.lock()
-        let timer = audioWatchdog
-        audioWatchdog = nil
-        lock.unlock()
-        timer?.cancel()
-    }
-
-    private func rebuildRemoteGraph(sessionFiles: SessionFiles) {
-        remoteStallTicks = 0
-        audioRebuilds += 1
-        guard audioRebuilds <= 30 else { return }
-        let pad = Date().timeIntervalSince(lastRemoteAdvance)
-        lock.lock()
+        guard stateValue == .recording else { lock.unlock(); return }
         let oldRecorder = remote
         let oldTap = processTap
         remote = nil
@@ -398,14 +307,9 @@ public final class RecorderEngine: @unchecked Sendable {
         lock.unlock()
         _ = oldRecorder?.stop()
         oldTap?.stop()
-        lastRemoteFrames = 0
-        lastRemoteAdvance = Date()
         guard let pid = ProcessTapCapture.findProcess(named: "avconferenced") else { return }
         do {
-            try attachRemoteTap(processID: pid,
-                                sessionFiles: sessionFiles,
-                                append: true,
-                                padSeconds: pad)
+            try attachRemoteTap(processID: pid, recovering: true)
             addEvent("对方声音：检测到中断，已重建采集并继续", level: "warning")
         } catch {
             addEvent("对方声音重建失败：\(error)", level: "error")
@@ -413,11 +317,8 @@ public final class RecorderEngine: @unchecked Sendable {
     }
 
     private func rebuildMicrophoneGraph(sessionFiles: SessionFiles) {
-        micStallTicks = 0
-        audioRebuilds += 1
-        guard audioRebuilds <= 30 else { return }
-        let pad = Date().timeIntervalSince(lastMicAdvance)
         lock.lock()
+        guard stateValue == .recording else { lock.unlock(); return }
         let configuration = self.configuration
         let oldRecorder = mic
         let oldInput = micInput
@@ -426,8 +327,6 @@ public final class RecorderEngine: @unchecked Sendable {
         lock.unlock()
         _ = oldRecorder?.stop()
         oldInput?.stop()
-        lastMicFrames = 0
-        lastMicAdvance = Date()
         guard let uid = configuration?.microphoneUID else { return }
         do {
             let input = DirectInputCapture()
@@ -436,10 +335,17 @@ public final class RecorderEngine: @unchecked Sendable {
                                                   wavURL: sessionFiles.micWAV,
                                                   format: format,
                                                   append: true, streaming: true)
-            recorder.onSamples = { [weak self] in self?.pipeline?.audio($0, rate: $1, remote: false) }
-            if pad > 0 { recorder.padSilence(seconds: pad) }
-            lock.lock(); micInput = input; mic = recorder; lock.unlock()
+            recorder.onSamples = { [weak pipeline] in pipeline?.audio($0, rate: $1, remote: false) }
+            lock.lock()
+            guard stateValue == .recording else {
+                lock.unlock()
+                input.stop()
+                return
+            }
+            micInput = input
+            mic = recorder
             recorder.start()
+            lock.unlock()
             addEvent("麦克风：检测到中断，已重启采集并继续", level: "warning")
         } catch {
             addEvent("麦克风重启失败：\(error)", level: "error")
@@ -450,12 +356,13 @@ public final class RecorderEngine: @unchecked Sendable {
     /// down capture. Monitoring and the process tap keep running so the call
     /// stays audible while paused.
     public func pause() {
-        pipeline?.setPaused(true)
         lock.lock()
         guard stateValue == .recording else { lock.unlock(); return }
         stateValue = .paused
         pauseBeganAt = Date()
+        let remote = self.remote, mic = self.mic
         lock.unlock()
+        pipeline?.setPaused(true)
         screen?.setPaused(true)
         remote?.setPaused(true)
         mic?.setPaused(true)
@@ -463,7 +370,6 @@ public final class RecorderEngine: @unchecked Sendable {
     }
 
     public func resume() {
-        pipeline?.setPaused(false)
         lock.lock()
         guard stateValue == .paused else { lock.unlock(); return }
         if let began = pauseBeganAt {
@@ -471,7 +377,9 @@ public final class RecorderEngine: @unchecked Sendable {
         }
         pauseBeganAt = nil
         stateValue = .recording
+        let remote = self.remote, mic = self.mic
         lock.unlock()
+        pipeline?.setPaused(false)
         screen?.setPaused(false)
         remote?.setPaused(false)
         mic?.setPaused(false)
@@ -497,8 +405,7 @@ public final class RecorderEngine: @unchecked Sendable {
         lock.unlock()
         addEvent("正在停止")
 
-        stopRemoteTapWatcher()
-        stopAudioWatchdog()
+        audioWatchdog.stop()
         screen?.setPaused(false)
         remote?.setPaused(false)
         mic?.setPaused(false)
@@ -540,7 +447,9 @@ public final class RecorderEngine: @unchecked Sendable {
         lock.lock()
         let pausedTotal = pausedAccumulated
         lock.unlock()
-        let duration = max(0, Date().timeIntervalSince(started) - pausedTotal)
+        let duration = mp4Result?.durationSeconds ?? max(0, Date().timeIntervalSince(started) - pausedTotal)
+        let review = pipeline?.snapshot.reviewMessage
+        if let review { addEvent(review, level: "warning") }
         let diagnostics = buildDiagnostics(files: sessionFiles,
                                            configuration: configuration,
                                            started: started,
@@ -552,7 +461,7 @@ public final class RecorderEngine: @unchecked Sendable {
 
         // One file per session: once the MP4 is good, the raw screen.mov and
         // WAVs are no longer needed. On failure they stay for recovery.
-        if mp4Result?.success == true {
+        if mp4Result?.success == true && review == nil {
             do {
                 try FileManager.default.removeItem(at: sessionFiles.directory)
                 addEvent("已清理临时素材，仅保留 \(sessionFiles.mp4.lastPathComponent)")
@@ -562,10 +471,10 @@ public final class RecorderEngine: @unchecked Sendable {
         }
 
         // Reset session objects but keep last result paths for the UI.
+        lock.lock()
         tap = nil; processTap = nil; keepAlive = nil; monitor = nil; remote = nil; mic = nil; screen = nil
         self.configuration = nil
         didTakeOverOutput = false
-        lock.lock()
         stateValue = mp4Result?.success == true ? .finished : .failed
         lock.unlock()
         addEvent("录制结束，时长 \(String(format: "%.1f", duration)) s")
@@ -577,7 +486,7 @@ public final class RecorderEngine: @unchecked Sendable {
                                remoteWAVURL: sessionFiles.remoteWAV,
                                micWAVURL: configuration.recordMicrophone ? sessionFiles.micWAV : nil,
                                diagnosticsURL: sessionFiles.diagnostics,
-                               durationSeconds: duration)
+                               durationSeconds: duration, reviewMessage: review)
     }
 
     public func snapshot() -> LiveSnapshot {
@@ -711,21 +620,11 @@ public final class RecorderEngine: @unchecked Sendable {
         guard configuration.recordRemote || configuration.recordMicrophone else {
             throw RecorderEngineError.invalidConfiguration("至少选择一种声音来源：对方声音或麦克风。")
         }
-        guard configuration.recordRemote else {
-            remoteDeviceInfo = nil
-            if configuration.recordMicrophone, configuration.microphoneUID == nil {
-                throw RecorderEngineError.invalidConfiguration("已启用麦克风轨但未选择麦克风")
-            }
-            return
+        if let reason = MediaMuxer.environmentIssue() {
+            throw RecorderEngineError.invalidConfiguration(reason)
         }
-        guard let device = AudioDeviceCatalog.allDevices().first(where: {
-            $0.uid == configuration.remoteDeviceUID
-        }) else {
-            throw RecorderEngineError.invalidConfiguration("找不到远端虚拟设备 \(configuration.remoteDeviceUID)")
-        }
-        guard device.outputChannels > 0 else {
-            throw RecorderEngineError.invalidConfiguration("所选设备没有输出通道")
-        }
+        // Process taps do not require a virtual audio output.
+        remoteDeviceInfo = nil
         if configuration.recordMicrophone, configuration.microphoneUID == nil {
             throw RecorderEngineError.invalidConfiguration("已启用麦克风轨但未选择麦克风")
         }
@@ -733,7 +632,6 @@ public final class RecorderEngine: @unchecked Sendable {
            configuration.captureWindowID == nil {
             throw RecorderEngineError.invalidConfiguration("已启用视频但未选择显示器或窗口")
         }
-        remoteDeviceInfo = device
     }
 
     /// Monitoring must always land on a physical output. When the system
@@ -816,8 +714,7 @@ public final class RecorderEngine: @unchecked Sendable {
     }
 
     private func teardown(failed: Bool) {
-        stopRemoteTapWatcher()
-        stopAudioWatchdog()
+        audioWatchdog.stop()
         screen?.stop()
         _ = mic?.stop()
         _ = remote?.stop()
@@ -833,6 +730,7 @@ public final class RecorderEngine: @unchecked Sendable {
             didTakeOverOutput = false
         }
         screen = nil; mic = nil; remote = nil; monitor = nil; tap = nil; processTap = nil
+        pipeline?.abortStartup()
         lock.lock()
         stateValue = failed ? .failed : .idle
         lock.unlock()

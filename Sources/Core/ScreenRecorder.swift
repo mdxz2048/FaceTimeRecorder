@@ -64,6 +64,7 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     private(set) public var width: Int = 0
     private(set) public var height: Int = 0
     /// Receives ScreenCaptureKit system-audio sample buffers.
+    public var onInterruption: ((String) -> Void)?
     public var onVideoSample: ((CMSampleBuffer) -> Void)?
     public var onAudioSample: ((CMSampleBuffer) -> Void)?
 
@@ -347,6 +348,12 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
            let rawStatus = attachments.first?[.status] as? Int,
            let frameStatus = SCFrameStatus(rawValue: rawStatus),
            frameStatus != .complete {
+            if frameStatus == .stopped {
+                lock.lock()
+                let unexpected = running
+                lock.unlock()
+                if unexpected { onInterruption?("系统已停止提供画面") }
+            }
             return
         }
         if let onVideoSample { onVideoSample(sampleBuffer); frameCount += 1; return }
@@ -395,7 +402,11 @@ public final class ScreenRecorder: NSObject, SCStreamOutput, SCStreamDelegate, @
     }
 
     public func stream(_ stream: SCStream, didStopWithError error: Error) {
+        lock.lock()
+        let unexpected = running
         lastError = error.localizedDescription
+        lock.unlock()
+        if unexpected { onInterruption?(error.localizedDescription) }
         log.error("stream stopped: \(error.localizedDescription, privacy: .public)")
     }
 }

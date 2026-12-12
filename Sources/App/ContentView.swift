@@ -24,13 +24,14 @@ struct ContentView: View {
             viewModel.refreshPermissions()
             viewModel.refreshRouting()
         }
-        .alert("存储提醒", isPresented: Binding(get: { viewModel.storageAlert != nil }, set: { if !$0 { viewModel.storageAlert = nil } })) {
-            Button("好", role: .cancel) { viewModel.storageAlert = nil }
-        } message: { Text(viewModel.storageAlert ?? "") }
+        .alert("录制提醒", isPresented: Binding(get: { viewModel.recordingAlert != nil }, set: { if !$0 { viewModel.recordingAlert = nil } })) {
+            Button("好", role: .cancel) { viewModel.recordingAlert = nil }
+        } message: { Text(viewModel.recordingAlert ?? "") }
         .alert("无法开始录制", isPresented: startBlockBinding) {
-            Button("打开系统设置") {
-                viewModel.openSettingsForStartBlock()
-                viewModel.startBlockAlert = nil
+            if let issue = viewModel.startBlockAlert, issue.contains("权限") {
+                Button("打开系统设置") {
+                    viewModel.openSettingsForStartBlock()
+                }
             }
             Button("好", role: .cancel) {
                 viewModel.startBlockAlert = nil
@@ -55,6 +56,8 @@ struct ContentView: View {
             micOn: viewModel.settings.recordMicrophone,
             saveFraction: viewModel.saveFraction,
             storageWarning: viewModel.snapshot.saveStatus.warning != nil || viewModel.snapshot.saveStatus.stopReason != nil,
+            audioWarning: viewModel.snapshot.saveStatus.audioWarning,
+            reviewMessage: viewModel.lastResult?.reviewMessage,
             elapsedText: viewModel.compactElapsedText
         )
     }
@@ -85,8 +88,11 @@ struct ContentView: View {
 
     private func statusTapped() {
         switch viewModel.uiState {
+        case .recording, .paused:
+            viewModel.recordingAlert = viewModel.snapshot.saveStatus.audioWarning
         case .finished:
-            viewModel.openPrimaryFile()
+            if let review = viewModel.lastResult?.reviewMessage { viewModel.recordingAlert = review }
+            else { viewModel.openPrimaryFile() }
         case .failed:
             showFailure = true
         default:
