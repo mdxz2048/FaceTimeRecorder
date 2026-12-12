@@ -7,7 +7,7 @@
   <meta name="description" content="在 Mac 上录制 FaceTime 画面、对方声音和麦克风。一个 MP4 保留混音与独立音轨，录制内容保存在本机。">
   <meta name="theme-color" content="#ffffff">
   <link rel="icon" href="assets/icon.png" type="image/png">
-  <link rel="stylesheet" href="assets/site.css?v=142a">
+  <link rel="stylesheet" href="assets/site.css?v=142b">
 </head>
 <body style="--accent:#0a84ff">
   <header class="nav">
@@ -28,7 +28,7 @@
       <div class="cta">
         <a class="btn" data-download href="#" aria-disabled="true">下载 macOS 版</a>
         <a class="link" href="#install">安装与授权 ↓</a>
-        <a class="link" href="#preview" data-preview-link>1.4.2 功能预览 ↓</a>
+        <a class="link" href="#preview" data-preview-link>1.4.2 新功能 ↓</a>
       </div>
       <p class="meta" data-update-status>正在读取更新信息…</p>
       <p class="meta">
@@ -48,7 +48,7 @@
 
     <section class="section wrap" id="preview" aria-labelledby="preview-title">
       <div class="preview-panel">
-        <p class="preview-label" data-preview-label>1.4.2 · 功能预览</p>
+        <p class="preview-label" data-preview-label>1.4.2 · 测试版</p>
         <h2 id="preview-title">先点录制，再拨电话。</h2>
         <p class="section-sub">还没打开 FaceTime？点击「录制」就开始计时，麦克风按你的选择录音。小窗会显示画面来源和音频状态。</p>
         <dl class="call-states">
@@ -66,7 +66,20 @@
           </div>
         </dl>
         <p class="scope-note"><strong>请留意「整个屏幕」提示。</strong>找不到 FaceTime 窗口时，主屏幕上的其他内容也会录进视频。自动切换成功后，小窗显示「仅窗口」。之前录下的桌面画面仍会保留。</p>
-        <p class="preview-availability" data-preview-info>此处介绍 1.4.2 的功能。下载版本见页面顶部。</p>
+        <p class="preview-availability" data-preview-info>此版本仅供手动下载，不会向旧版用户自动推送。</p>
+        <div class="source-links">
+          <a class="link" href="https://github.com/mdxz2048/FaceTimeRecorder/archive/5fd88d3bbef54c314121770e4081c1f7127386f0.zip">下载 1.4.2 源码 ZIP</a>
+          <a class="link" href="https://github.com/mdxz2048/FaceTimeRecorder/tree/5fd88d3bbef54c314121770e4081c1f7127386f0">在 GitHub 查看代码 ↗</a>
+        </div>
+        <details class="build-guide">
+          <summary>如何在 Mac 上编译 1.4.2？</summary>
+          <p>先安装 Xcode 和 Homebrew，打开一次 Xcode 完成初始化。解压源码，在包含 project.yml 的目录打开终端，依次运行以下命令。</p>
+          <pre><code>brew install xcodegen ffmpeg
+xcodegen generate
+xcodebuild -scheme FaceTimeRecorder -configuration Debug -derivedDataPath build CODE_SIGN_IDENTITY=- DEVELOPMENT_TEAM="" build
+open "build/Build/Products/Debug/FaceTime Recorder.app"</code></pre>
+          <p>此方法仅供本机测试。首次构建需要联网获取 Sparkle，重新编译后 macOS 可能要求重新授权。</p>
+        </details>
       </div>
     </section>
 
@@ -172,13 +185,13 @@
       <p class="section-sub">需要 macOS <span data-rel="minmacos">15.0</span> 或更新版本。<span data-rel="arch">—</span>。</p>
       <div class="install-box">
         <ol class="steps">
-          <li>解压下载的 ZIP，把 <strong>FaceTime Recorder</strong> 放入「应用程序」。<span data-signing>本站的 1.4.0 使用开发签名，尚未经过 Apple 公证，macOS 可能阻止启动。</span></li>
+          <li>解压下载的 ZIP，把 <strong>FaceTime Recorder</strong> 放入「应用程序」。<span data-signing>测试版使用开发签名，未经 Apple 公证，macOS 可能阻止启动。</span></li>
           <li>安装包含 <strong>ffmpeg 和 ffprobe</strong> 的 FFmpeg 工具包。如果已安装 Homebrew，可以在终端运行 <code>brew install ffmpeg</code>。</li>
           <li>按系统提示允许屏幕录制和音频捕获。要录下自己的声音，还需允许麦克风访问。按提示重新打开应用。</li>
           <li>建议先打开 FaceTime 通话窗口，再点「录制」。停止并保存后，在「影片」下的 <strong>FaceTime Recorder</strong> 文件夹中查看 MP4。</li>
         </ol>
         <aside class="note">
-          <strong>录制前请先征得对方同意。</strong>如果只想录制通话窗口，请先确认窗口已打开。1.4.0 在开始时找不到 FaceTime 窗口会录制整个主屏幕，之后不会自动切换。
+          <strong>录制前请先征得对方同意。</strong>如果只想录制通话窗口，请先确认窗口已打开。小窗显示「整个屏幕」时，主屏幕上的其他内容也会被录下。
         </aside>
       </div>
     </section>
@@ -194,7 +207,7 @@
         <details open>
           <summary>有新版时会自动安装吗？</summary>
           <p>从 1.4.0 起，应用默认在启动时检查更新，运行期间约每小时再检查一次。发现新版后会提示你，确认后才安装。录制、暂停和保存期间会延后检查和安装。</p>
-          <p>也可以在应用菜单里点「检查更新…」。只有已发布到更新渠道的版本才会出现，网页上的功能预览不会触发升级。</p>
+          <p>也可以在应用菜单里点「检查更新…」。只有已发布到更新渠道的版本才会出现。1.4.2 测试版仅提供网页下载。</p>
         </details>
       </div>
     </section>
@@ -207,10 +220,12 @@
             下载版本 <span data-rel="version">—</span> · <span data-rel="size">—</span> ·
             macOS <span data-rel="minmacos">15.0</span>+ · <span data-rel="arch">—</span>
           </p>
+          <p data-test-note><strong>测试版未经 Apple 公证，macOS 可能阻止启动。</strong></p>
           <p class="sha">SHA-256　<span data-rel="sha">—</span><button class="copy" type="button" data-copy>复制</button></p>
         </div>
         <a class="btn" data-download href="#" aria-disabled="true">下载 macOS 版</a>
       </div>
+      <p class="meta" data-previous hidden>需要旧版？<a class="link" href="downloads/FaceTimeRecorder-1.4.0-8.zip">下载 1.4.0（8）</a>　旧版同样未经 Apple 公证，不支持自动切换窗口。</p>
     </section>
   </main>
 
@@ -221,6 +236,6 @@
     </div>
   </footer>
 
-  <script src="assets/site.js?v=142a" defer></script>
+  <script src="assets/site.js?v=142b" defer></script>
 </body>
 </html>
